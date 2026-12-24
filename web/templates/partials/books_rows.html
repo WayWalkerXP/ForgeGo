@@ -1,0 +1,48 @@
+{{define "books_rows"}}
+{{if not .}}
+<tr>
+  <td colspan="9" class="empty-state">No library books tracked yet. Click <strong>Import / Sync Library</strong> to index your existing library, or process books from <strong>Incoming</strong>.</td>
+</tr>
+{{else}}
+{{range .}}
+<tr data-row="{{.ForgeID}}">
+  <td class="col-id" title="{{.ForgeID}}">{{.ShortID}}</td>
+  <td class="col-status">
+    <span class="badge {{.StatusClass}}">{{.StatusLabel}}</span>
+    {{if .HasPendingProp}}<span class="badge badge-pending" style="margin-left:3px;" title="Pending AI proposal in Review Inbox">review</span>{{end}}
+  </td>
+  <td class="col-author" title="{{.Author}}">{{.Author}}</td>
+  <td class="col-title" title="{{.Title}}">{{.Title}}</td>
+  <td class="col-series" title="{{.SeriesDisplay}}">{{.SeriesDisplay}}</td>
+  <td class="col-fmt">{{.Format}}</td>
+  <td class="col-dur">{{.DurationDisplay}}</td>
+  <td class="col-asin">{{.AudibleASIN}}</td>
+  <td class="col-actions-wide">
+    {{if eq .Disposition "missing"}}
+      <button class="btn btn-xs btn-danger"
+              hx-post="/ui/books/{{.ForgeID}}/delete"
+              hx-target="#toast-area"
+              hx-swap="innerHTML">Remove</button>
+    {{else}}
+      <button class="btn btn-xs"
+              type="button"
+              onclick="forgeRememberSelection('{{.ForgeID}}')"
+              hx-get="/ui/books/{{.ForgeID}}/modal?tab=library&amp;mode=edit"
+              hx-target="#modal-root"
+              hx-swap="innerHTML">Edit</button>
+      <button class="btn btn-xs"
+              type="button"
+              onclick="forgeRememberSelection('{{.ForgeID}}')"
+              hx-get="/ui/books/{{.ForgeID}}/modal?tab=library&amp;mode=audible"
+              hx-target="#modal-root"
+              hx-swap="innerHTML">Audible</button>
+      <button class="btn btn-xs"
+              hx-post="/ui/books/{{.ForgeID}}/clean"
+              hx-target="#toast-area"
+              hx-swap="innerHTML">AI</button>
+    {{end}}
+  </td>
+</tr>
+{{end}}
+{{end}}
+{{end}}

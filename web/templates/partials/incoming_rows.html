@@ -1,0 +1,54 @@
+{{define "incoming_rows"}}
+{{if not .}}
+<tr>
+  <td colspan="10" class="empty-state">No incoming books yet. Drop audiobooks in incoming_dir and click <strong>Scan Incoming</strong>.</td>
+</tr>
+{{else}}
+{{range .}}
+<tr data-row="{{.ForgeID}}">
+  <td class="col-ready">
+    <button class="btn-ready {{if .IncludeInRun}}is-on{{end}}"
+            type="button"
+            title="{{.ReadyTooltip}}"
+            {{if not .CanMarkReady}}disabled{{end}}
+            hx-post="/ui/books/{{.ForgeID}}/ready"
+            hx-target="#toast-area"
+            hx-swap="innerHTML">{{if .IncludeInRun}}✓{{else}}○{{end}}</button>
+  </td>
+  <td class="col-id" title="{{.ForgeID}}">{{.ShortID}}</td>
+  <td class="col-status" {{if .RuntimeWarning}}title="{{.RuntimeWarning}}"{{end}}>
+    <span class="badge {{.StatusClass}}">{{.StatusLabel}}</span>
+    {{if .ConfidenceText}}<span class="muted" style="font-size:10px;margin-left:3px;">{{.ConfidenceText}}</span>{{end}}
+  </td>
+  <td class="col-author" title="{{.Author}}">
+    {{if .Author}}{{.Author}}{{else}}<span class="muted"><em>(missing author)</em></span>{{end}}
+  </td>
+  <td class="col-title" title="{{if .Title}}{{.Title}}{{else}}{{.FilenameHint}}{{end}}">
+    {{if .Title}}{{.Title}}{{else}}<span class="muted"><em>{{.FilenameHint}}</em></span>{{end}}
+  </td>
+  <td class="col-series" title="{{.SeriesDisplay}}">{{.SeriesDisplay}}</td>
+  <td class="col-fmt">{{.Format}}</td>
+  <td class="col-dur">{{.DurationDisplay}}</td>
+  <td class="col-asin">{{.AudibleASIN}}</td>
+  <td class="col-actions-wide">
+    <button class="btn btn-xs"
+            type="button"
+            onclick="forgeRememberSelection('{{.ForgeID}}')"
+            hx-get="/ui/books/{{.ForgeID}}/modal?tab=incoming&amp;mode=edit"
+            hx-target="#modal-root"
+            hx-swap="innerHTML">Edit</button>
+    <button class="btn btn-xs"
+            type="button"
+            onclick="forgeRememberSelection('{{.ForgeID}}')"
+            hx-get="/ui/books/{{.ForgeID}}/modal?tab=incoming&amp;mode=audible"
+            hx-target="#modal-root"
+            hx-swap="innerHTML">Audible</button>
+    <button class="btn btn-xs"
+            hx-post="/ui/books/{{.ForgeID}}/clean"
+            hx-target="#toast-area"
+            hx-swap="innerHTML">AI</button>
+  </td>
+</tr>
+{{end}}
+{{end}}
+{{end}}

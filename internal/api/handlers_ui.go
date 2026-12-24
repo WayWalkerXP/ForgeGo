@@ -1,0 +1,1265 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"html/template"
+	"net/http"
+	"path/filepath"
+	"strconv"
+	"strings"
+
+	"github.com/waywalkerxp/forgego/internal/ai"
+	"github.com/waywalkerxp/forgego/internal/audible"
+	"github.com/waywalkerxp/forgego/internal/config"
+	"github.com/waywalkerxp/forgego/internal/identity"
+	"github.com/waywalkerxp/forgego/internal/jobs"
+	"github.com/waywalkerxp/forgego/internal/pipeline"
+	"github.com/waywalkerxp/forgego/internal/secrets"
+	"github.com/waywalkerxp/forgego/internal/store"
+	"github.com/waywalkerxp/forgego/internal/version"
+)
+
+type navCounts struct {
+	IncomingBooks    int
+	LibraryBooks     int
+	TotalBooks       int
+	PendingProposals int
+	ActiveJobs       int
+}
+
+type bookRowVM struct {
+	ForgeID         string
+	ShortID         string
+	Disposition     string
+	IncomingStatus  string
+	StatusLabel     string
+	StatusClass     string
+	Author          string
+	Title           string
+	FilenameHint    string
+	SeriesDisplay   string
+	Format          string
+	DurationDisplay string
+	AudibleASIN     string
+	IncludeInRun    bool
+	CanMarkReady    bool
+	ReadyTooltip    string
+	HasPendingProp  bool
+	RuntimeWarning  string
+	ConfidenceText  string
+	TagStamped      bool
+	IsLibrary       bool
+}
+
+type bookModalVM struct {
+	Book            store.Book
+	ShortID         string
+	Tab             string // "incoming" | "library"
+	Mode            string // "edit" | "audible"
+	IsLibrary       bool
+	DurationDisplay string
+	Filename        string
+	YearStr         string
+	DefaultRegion   string
+	CanMarkReady    bool
+	AudibleEnabled  bool
+}
+
+type audibleCandidateVM struct {
+	Index           int
+	Product         audible.Product
+	ProductJSON     string
+	ConfidencePct   float64
+	ConfidenceClass string
+	RuntimeDisplay  string
+	LocalRuntime    string
+	RuntimeWarning  string
+	MissingCoreMeta bool
+	SeriesDisplay   string
+	YearStr         string
+}
+
+type audibleResultsVM struct {
+	ForgeID        string
+	Tab            string
+	QueryMode      string
+	Region         string
+	LocalRuntime   string
+	ErrorMsg       string
+	Candidates     []audibleCandidateVM
+	SearchTitle    string
+	SearchAuthor   string
+	SearchASIN     string
+}
+
+type compareFieldVM struct {
+	Key      string
+	Label    string
+	Current  string
+	Proposed string
+	Changed  bool
+}
+
+type audibleCompareVM struct {
+	Book            store.Book
+	ShortID         string
+	Tab             string
+	IsLibrary       bool
+	LocalRuntime    string
+	AudibleRuntime  string
+	ConfidenceRaw   float64
+	ConfidencePct   float64
+	ConfidenceClass string
+	RuntimeWarning  string
+	MissingCoreMeta bool
+	AudibleCoverURL string
+	Fields          []compareFieldVM
+	CandidateASIN   string
+	SearchTitle     string
+	SearchAuthor    string
+	SearchASIN      string
+	SearchRegion    string
+}
+
+type proposalItemVM struct {
+	ID              int64
+	ForgeID         string
+	BookTitle       string
+	Status          string
+	Provider        string
+	Model           string
+	ConfidencePct   float64
+	ConfidenceClass string
+	DiffSummary     string
+	Active          bool
+}
+
+type proposalFieldVM struct {
+	Key      string
+	Label    string
+	Current  string
+	Proposed string
+	Changed  bool
+}
+
+type proposalDetailVM struct {
+	ID              int64
+	ForgeID         string
+	ShortForgeID    string
+	BookTitle       string
+	Status          string
+	Provider        string
+	Model           string
+	PromptVersion   string
+	Reasoning       string
+	ConfidencePct   float64
+	ConfidenceClass string
+	Fields          []proposalFieldVM
+	CanRevert       bool
+	OperationID     int64
+}
+
+type jobRowVM struct {
+	ID             int64
+	Type           string
+	Status         string
+	ForgeID        string
+	ShortForgeID   string
+	ProgressPct    float64
+	ErrorText      string
+	StartedDisplay string
+}
+
+type operationRowVM struct {
+	ID             int64
+	CreatedDisplay string
+	ForgeID        string
+	ShortForgeID   string
+	Operation      string
+	Source         string
+	ModelDisplay   string
+	Reverted       bool
+}
+
+type pageVM struct {
+	Title            string
+	VersionShort     string
+	VersionFull      string
+	ActiveTab        string
+	Counts           navCounts
+	Search           string
+	Disposition      string
+	StatusFilter     string
+	Books            []bookRowVM
+	ShownCount       int
+	TotalTabCount    int
+	Proposals        []proposalItemVM
+	SelectedProposal *proposalDetailVM
+	Jobs             []jobRowVM
+	Operations       []operationRowVM
+	Settings         SettingsResponse
+	Prompt           store.PromptRevision
+	PromptHistory    []store.PromptRevision
+}
+
+func (s *Server) renderTemplate(w http.ResponseWriter, name string, data any) {
+	if vm, ok := data.(pageVM); ok {
+		if vm.VersionShort == "" {
+			vm.VersionShort = version.Short()
+		}
+		if vm.VersionFull == "" {
+			vm.VersionFull = version.Full()
+		}
+		data = vm
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	if err := s.templates.ExecuteTemplate(w, name, data); err != nil {
+		s.logger.Error("template render failed", "template", name, "err", err)
+		http.Error(w, "template error", http.StatusInternalServerError)
+	}
+}
+
+func (s *Server) renderNotice(w http.ResponseWriter, isError bool, msg string) {
+	s.renderTemplate(w, "notice", map[string]any{
+		"IsError": isError,
+		"Message": msg,
+	})
+}
+
+func (s *Server) loadNavCounts(ctx context.Context) navCounts {
+	byDisp, _ := s.store.CountBooksByDisposition(ctx)
+	incoming := byDisp[store.DispositionIncoming] + byDisp[store.DispositionPendingReview] + byDisp[store.DispositionQuarantined]
+	library := byDisp[store.DispositionShelved] + byDisp[store.DispositionMissing]
+	total := incoming + library + byDisp[store.DispositionTrashed]
+
+	pending, _ := s.store.ListProposals(ctx, store.ProposalFilter{Status: store.ProposalPending})
+	running, _ := s.store.ListJobs(ctx, store.JobFilter{Status: store.JobStatusRunning})
+	queued, _ := s.store.ListJobs(ctx, store.JobFilter{Status: store.JobStatusQueued})
+	return navCounts{
+		IncomingBooks:    incoming,
+		LibraryBooks:     library,
+		TotalBooks:       total,
+		PendingProposals: len(pending),
+		ActiveJobs:       len(running) + len(queued),
+	}
+}
+
+func (s *Server) handleIncomingPage(w http.ResponseWriter, r *http.Request) {
+	q := strings.TrimSpace(r.URL.Query().Get("q"))
+	statusFilter := strings.TrimSpace(r.URL.Query().Get("status"))
+	counts := s.loadNavCounts(r.Context())
+	rows := s.queryIncomingRows(r.Context(), q, statusFilter)
+	s.renderTemplate(w, "layout", pageVM{
+		Title:         "Incoming",
+		ActiveTab:     "incoming",
+		Counts:        counts,
+		Search:        q,
+		StatusFilter:  statusFilter,
+		Books:         rows,
+		ShownCount:    len(rows),
+		TotalTabCount: counts.IncomingBooks,
+	})
+}
+
+func (s *Server) handleIncomingTableUI(w http.ResponseWriter, r *http.Request) {
+	q := strings.TrimSpace(r.URL.Query().Get("q"))
+	statusFilter := strings.TrimSpace(r.URL.Query().Get("status"))
+	s.renderTemplate(w, "incoming_rows", s.queryIncomingRows(r.Context(), q, statusFilter))
+}
+
+func (s *Server) handleLibraryPage(w http.ResponseWriter, r *http.Request) {
+	q := strings.TrimSpace(r.URL.Query().Get("q"))
+	disp := strings.TrimSpace(r.URL.Query().Get("disposition"))
+	counts := s.loadNavCounts(r.Context())
+	rows := s.queryLibraryRows(r.Context(), q, disp)
+	s.renderTemplate(w, "layout", pageVM{
+		Title:         "Library",
+		ActiveTab:     "library",
+		Counts:        counts,
+		Search:        q,
+		Disposition:   disp,
+		Books:         rows,
+		ShownCount:    len(rows),
+		TotalTabCount: counts.LibraryBooks,
+	})
+}
+
+func (s *Server) handleBooksTableUI(w http.ResponseWriter, r *http.Request) {
+	q := strings.TrimSpace(r.URL.Query().Get("q"))
+	disp := strings.TrimSpace(r.URL.Query().Get("disposition"))
+	s.renderTemplate(w, "books_rows", s.queryLibraryRows(r.Context(), q, disp))
+}
+
+func (s *Server) handleBookModalUI(w http.ResponseWriter, r *http.Request) {
+	forgeID := strings.TrimSpace(r.PathValue("id"))
+	tab := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("tab")))
+	mode := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("mode")))
+	if mode != "audible" {
+		mode = "edit"
+	}
+
+	book, err := s.store.GetBook(r.Context(), forgeID)
+	if err != nil {
+		s.renderNotice(w, true, "Book not found: "+err.Error())
+		return
+	}
+	isLib := book.Disposition == store.DispositionShelved || book.Disposition == store.DispositionMissing
+	if tab == "" {
+		if isLib {
+			tab = "library"
+		} else {
+			tab = "incoming"
+		}
+	}
+
+	yearStr := ""
+	if book.Year != nil && *book.Year > 0 {
+		yearStr = strconv.Itoa(*book.Year)
+	}
+
+	s.renderTemplate(w, "book_modal", bookModalVM{
+		Book:            book,
+		ShortID:         shortID(book.ForgeID),
+		Tab:             tab,
+		Mode:            mode,
+		IsLibrary:       isLib,
+		DurationDisplay: formatDuration(book.DurationSec),
+		Filename:        filepath.Base(book.RelativePath),
+		YearStr:         yearStr,
+		DefaultRegion:   s.cfg.Audible.Region,
+		CanMarkReady:    pipeline.HasValidCoreMetadata(book.Author, book.Title),
+		AudibleEnabled:  s.audible != nil,
+	})
+}
+
+func (s *Server) handleSaveBookMetadataUI(w http.ResponseWriter, r *http.Request) {
+	forgeID := strings.TrimSpace(r.PathValue("id"))
+	if err := r.ParseForm(); err != nil {
+		s.renderModalError(w, "Invalid form submission")
+		return
+	}
+
+	tab := strings.ToLower(strings.TrimSpace(r.FormValue("tab")))
+	yearPtr, err := parseOptionalYear(r.FormValue("year"))
+	if err != nil {
+		s.renderModalError(w, err.Error())
+		return
+	}
+
+	var includePtr *bool
+	if r.FormValue("mark_ready") == "true" {
+		v := true
+		includePtr = &v
+	}
+
+	var confPtr *float64
+	if rawConf := strings.TrimSpace(r.FormValue("match_confidence")); rawConf != "" {
+		if c, err := strconv.ParseFloat(rawConf, 64); err == nil && c >= 0 && c <= 1 {
+			confPtr = &c
+		}
+	}
+
+	updated, op, err := s.saveBookMetadata(r.Context(), forgeID, BookMetadataUpdateRequest{
+		Author:          r.FormValue("author"),
+		Title:           r.FormValue("title"),
+		Subtitle:        r.FormValue("subtitle"),
+		Series:          r.FormValue("series"),
+		SeriesIndex:     r.FormValue("series_index"),
+		Narrator:        r.FormValue("narrator"),
+		Year:            yearPtr,
+		Genre:           r.FormValue("genre"),
+		Publisher:       r.FormValue("publisher"),
+		Language:        r.FormValue("language"),
+		AudibleASIN:     r.FormValue("audible_asin"),
+		Comment:         r.FormValue("comment"),
+		CoverURL:        r.FormValue("cover_url"),
+		UseAudibleCover: r.FormValue("use_audible_cover") == "true",
+		IncludeInRun:    includePtr,
+		MatchConfidence: confPtr,
+		RuntimeWarning:  r.FormValue("runtime_warning"),
+	})
+	if err != nil {
+		s.renderModalError(w, err.Error())
+		return
+	}
+
+	msg := fmt.Sprintf("Saved staged metadata for %s", shortID(updated.ForgeID))
+	if op != nil {
+		msg = fmt.Sprintf("Saved & wrote tags for library book %s (op #%d)", shortID(updated.ForgeID), op.ID)
+	} else if updated.IncludeInRun {
+		msg = fmt.Sprintf("Saved metadata & marked %s ready for next run", shortID(updated.ForgeID))
+	}
+
+	trigPayload, _ := json.Marshal(map[string]any{
+		"forgeBookSaved": map[string]string{
+			"forgeId": updated.ForgeID,
+			"tab":     tab,
+		},
+	})
+	w.Header().Set("HX-Trigger", string(trigPayload))
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	// Clear modal-root and emit an out-of-band toast notice.
+	_, _ = fmt.Fprintf(w,
+		`<div id="toast-area" hx-swap-oob="innerHTML"><div class="notice notice-ok">%s</div></div>`,
+		template.HTMLEscapeString(msg),
+	)
+}
+
+func (s *Server) renderModalError(w http.ResponseWriter, msg string) {
+	w.Header().Set("HX-Retarget", "#modal-error")
+	w.Header().Set("HX-Reswap", "innerHTML")
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	_, _ = fmt.Fprintf(w, `<div class="notice notice-err">%s</div>`, template.HTMLEscapeString(msg))
+}
+
+func (s *Server) handleToggleBookReadyUI(w http.ResponseWriter, r *http.Request) {
+	forgeID := strings.TrimSpace(r.PathValue("id"))
+	updated, err := s.toggleBookReady(r.Context(), forgeID, nil)
+	if err != nil {
+		s.renderNotice(w, true, err.Error())
+		return
+	}
+	if updated.IncludeInRun {
+		s.renderNotice(w, false, fmt.Sprintf("Marked %s ready for next run", shortID(forgeID)))
+		return
+	}
+	s.renderNotice(w, false, fmt.Sprintf("Removed %s from next run", shortID(forgeID)))
+}
+
+func (s *Server) handleAudibleSearchUI(w http.ResponseWriter, r *http.Request) {
+	forgeID := strings.TrimSpace(r.PathValue("id"))
+	_ = r.ParseForm()
+	tab := strings.ToLower(strings.TrimSpace(r.FormValue("tab")))
+	title := strings.TrimSpace(r.FormValue("search_title"))
+	author := strings.TrimSpace(r.FormValue("search_author"))
+	asin := strings.TrimSpace(r.FormValue("search_asin"))
+	region := strings.TrimSpace(r.FormValue("search_region"))
+
+	book, err := s.store.GetBook(r.Context(), forgeID)
+	if err != nil {
+		s.renderTemplate(w, "audible_results", audibleResultsVM{
+			ForgeID:  forgeID,
+			Tab:      tab,
+			ErrorMsg: "Book not found: " + err.Error(),
+		})
+		return
+	}
+
+	res, err := s.searchAudibleForBook(r.Context(), forgeID, AudibleSearchRequest{
+		Title:  title,
+		Author: author,
+		ASIN:   asin,
+		Region: region,
+	})
+	if err != nil {
+		s.renderTemplate(w, "audible_results", audibleResultsVM{
+			ForgeID:      forgeID,
+			Tab:          tab,
+			LocalRuntime: formatDuration(book.DurationSec),
+			ErrorMsg:     err.Error(),
+			SearchTitle:  title,
+			SearchAuthor: author,
+			SearchASIN:   asin,
+		})
+		return
+	}
+
+	vms := make([]audibleCandidateVM, 0, len(res.Candidates))
+	for i, cand := range res.Candidates {
+		rawJSON, _ := json.Marshal(cand)
+		seriesDisp := cand.Product.Series
+		if seriesDisp != "" && cand.Product.SeriesIndex != "" {
+			seriesDisp = fmt.Sprintf("%s #%s", seriesDisp, cand.Product.SeriesIndex)
+		}
+		yearStr := ""
+		if cand.Product.Year != nil && *cand.Product.Year > 0 {
+			yearStr = strconv.Itoa(*cand.Product.Year)
+		}
+		vms = append(vms, audibleCandidateVM{
+			Index:           i,
+			Product:         cand.Product,
+			ProductJSON:     string(rawJSON),
+			ConfidencePct:   cand.Confidence * 100.0,
+			ConfidenceClass: confidenceClass(cand.Confidence),
+			RuntimeDisplay:  formatDuration(cand.Product.DurationSec),
+			LocalRuntime:    formatDuration(book.DurationSec),
+			RuntimeWarning:  cand.RuntimeWarning,
+			MissingCoreMeta: cand.MissingCoreMeta,
+			SeriesDisplay:   seriesDisp,
+			YearStr:         yearStr,
+		})
+	}
+
+	s.renderTemplate(w, "audible_results", audibleResultsVM{
+		ForgeID:      forgeID,
+		Tab:          tab,
+		QueryMode:    res.QueryMode,
+		Region:       res.Region,
+		LocalRuntime: formatDuration(book.DurationSec),
+		Candidates:   vms,
+		SearchTitle:  title,
+		SearchAuthor: author,
+		SearchASIN:   asin,
+	})
+}
+
+func (s *Server) handleAudibleCompareUI(w http.ResponseWriter, r *http.Request) {
+	forgeID := strings.TrimSpace(r.PathValue("id"))
+	if err := r.ParseForm(); err != nil {
+		s.renderModalError(w, "Invalid selection payload")
+		return
+	}
+	tab := strings.ToLower(strings.TrimSpace(r.FormValue("tab")))
+	book, err := s.store.GetBook(r.Context(), forgeID)
+	if err != nil {
+		s.renderModalError(w, "Book not found: "+err.Error())
+		return
+	}
+
+	var cand audible.RankedCandidate
+	if err := json.Unmarshal([]byte(r.FormValue("candidate_json")), &cand); err != nil {
+		s.renderModalError(w, "Failed decoding Audible candidate: "+err.Error())
+		return
+	}
+
+	isLib := book.Disposition == store.DispositionShelved || book.Disposition == store.DispositionMissing
+
+	curYear := ""
+	if book.Year != nil && *book.Year > 0 {
+		curYear = strconv.Itoa(*book.Year)
+	}
+	propYear := curYear
+	if cand.Product.Year != nil && *cand.Product.Year > 0 {
+		propYear = strconv.Itoa(*cand.Product.Year)
+	}
+
+	// Prefer Audible value when non-empty, otherwise keep current value so blank Audible fields
+	// never wipe existing data unintentionally.
+	pick := func(cur, aud string) (string, bool) {
+		a := strings.TrimSpace(aud)
+		c := strings.TrimSpace(cur)
+		if a == "" {
+			return c, false
+		}
+		return a, a != c
+	}
+
+	addField := func(key, label, cur, aud string) compareFieldVM {
+		next, changed := pick(cur, aud)
+		return compareFieldVM{Key: key, Label: label, Current: cur, Proposed: next, Changed: changed}
+	}
+
+	audGenre := strings.Join(cand.Product.Genres, ", ")
+	fields := []compareFieldVM{
+		addField("author", "Author (Artist)", book.Author, cand.Product.Author),
+		addField("title", "Title (Album)", book.Title, cand.Product.Title),
+		addField("subtitle", "Subtitle", book.Subtitle, cand.Product.Subtitle),
+		addField("series", "Series", book.Series, cand.Product.Series),
+		addField("series_index", "Series #", book.SeriesIndex, cand.Product.SeriesIndex),
+		addField("narrator", "Narrator", book.Narrator, cand.Product.Narrator),
+		{Key: "year", Label: "Year", Current: curYear, Proposed: propYear, Changed: propYear != curYear},
+		addField("audible_asin", "Audible ASIN", book.AudibleASIN, cand.Product.ASIN),
+		addField("genre", "Genre", book.Genre, audGenre),
+		addField("publisher", "Publisher", book.Publisher, cand.Product.Publisher),
+		addField("language", "Language", book.Language, cand.Product.Language),
+		addField("comment", "Description / Comment", book.Comment, cand.Product.Description),
+	}
+
+	s.renderTemplate(w, "audible_compare", audibleCompareVM{
+		Book:            book,
+		ShortID:         shortID(book.ForgeID),
+		Tab:             tab,
+		IsLibrary:       isLib,
+		LocalRuntime:    formatDuration(book.DurationSec),
+		AudibleRuntime:  formatDuration(cand.Product.DurationSec),
+		ConfidenceRaw:   cand.Confidence,
+		ConfidencePct:   cand.Confidence * 100.0,
+		ConfidenceClass: confidenceClass(cand.Confidence),
+		RuntimeWarning:  cand.RuntimeWarning,
+		MissingCoreMeta: cand.MissingCoreMeta,
+		AudibleCoverURL: cand.Product.CoverURL,
+		Fields:          fields,
+		CandidateASIN:   cand.Product.ASIN,
+		SearchTitle:     r.FormValue("search_title"),
+		SearchAuthor:    r.FormValue("search_author"),
+		SearchASIN:      r.FormValue("search_asin"),
+		SearchRegion:    r.FormValue("search_region"),
+	})
+}
+
+func (s *Server) handleCleanBookUI(w http.ResponseWriter, r *http.Request) {
+	forgeID := strings.TrimSpace(r.PathValue("id"))
+	job, err := s.enqueueCleanBook(r.Context(), forgeID, false)
+	if err != nil {
+		s.renderNotice(w, true, "AI clean failed: "+err.Error())
+		return
+	}
+	s.renderNotice(w, false, fmt.Sprintf("Queued AI cleanup job #%d for %s", job.ID, shortID(forgeID)))
+}
+
+func (s *Server) handleDeleteBookUI(w http.ResponseWriter, r *http.Request) {
+	forgeID := strings.TrimSpace(r.PathValue("id"))
+	if err := s.store.DeleteBook(r.Context(), forgeID); err != nil {
+		s.renderNotice(w, true, "Delete failed: "+err.Error())
+		return
+	}
+	s.bus.Publish(jobs.Event{Type: jobs.EventBookUpdated, ForgeID: forgeID})
+	s.renderNotice(w, false, fmt.Sprintf("Removed %s from database", shortID(forgeID)))
+}
+
+func (s *Server) handleReviewPage(w http.ResponseWriter, r *http.Request) {
+	items := s.queryProposalItems(r.Context(), 0)
+	var selected *proposalDetailVM
+	if len(items) > 0 {
+		items[0].Active = true
+		if det, err := s.loadProposalDetail(r.Context(), items[0].ID); err == nil {
+			selected = &det
+		}
+	}
+	s.renderTemplate(w, "layout", pageVM{
+		Title:            "Review Inbox",
+		ActiveTab:        "review",
+		Counts:           s.loadNavCounts(r.Context()),
+		Proposals:        items,
+		SelectedProposal: selected,
+	})
+}
+
+func (s *Server) handleProposalListUI(w http.ResponseWriter, r *http.Request) {
+	s.renderTemplate(w, "proposal_list", s.queryProposalItems(r.Context(), 0))
+}
+
+func (s *Server) handleProposalDetailUI(w http.ResponseWriter, r *http.Request) {
+	id, err := parsePathID(r, "id")
+	if err != nil {
+		s.renderNotice(w, true, err.Error())
+		return
+	}
+	det, err := s.loadProposalDetail(r.Context(), id)
+	if err != nil {
+		s.renderNotice(w, true, "Failed loading proposal: "+err.Error())
+		return
+	}
+	s.renderTemplate(w, "proposal_detail", det)
+}
+
+func (s *Server) handleApproveProposalUI(w http.ResponseWriter, r *http.Request) {
+	id, err := parsePathID(r, "id")
+	if err != nil {
+		s.renderNotice(w, true, err.Error())
+		return
+	}
+	if err := r.ParseForm(); err != nil {
+		s.renderNotice(w, true, "Invalid form submission")
+		return
+	}
+
+	override := proposedMetadataFromForm(r)
+	if _, err := s.approveProposalWithOverride(r.Context(), id, override); err != nil {
+		s.renderNotice(w, true, "Approve failed: "+err.Error())
+		return
+	}
+	det, err := s.loadProposalDetail(r.Context(), id)
+	if err != nil {
+		s.renderNotice(w, false, fmt.Sprintf("Proposal #%d approved and applied", id))
+		return
+	}
+	s.renderTemplate(w, "proposal_detail", det)
+}
+
+func (s *Server) handleRejectProposalUI(w http.ResponseWriter, r *http.Request) {
+	id, err := parsePathID(r, "id")
+	if err != nil {
+		s.renderNotice(w, true, err.Error())
+		return
+	}
+	svc := s.buildAIService(r.Context())
+	if err := svc.RejectProposal(r.Context(), id); err != nil {
+		s.renderNotice(w, true, "Reject failed: "+err.Error())
+		return
+	}
+	det, err := s.loadProposalDetail(r.Context(), id)
+	if err != nil {
+		s.renderNotice(w, false, fmt.Sprintf("Proposal #%d rejected", id))
+		return
+	}
+	s.renderTemplate(w, "proposal_detail", det)
+}
+
+func (s *Server) handleRevertProposalUI(w http.ResponseWriter, r *http.Request) {
+	id, err := parsePathID(r, "id")
+	if err != nil {
+		s.renderNotice(w, true, err.Error())
+		return
+	}
+	opID, err := strconv.ParseInt(strings.TrimSpace(r.URL.Query().Get("op_id")), 10, 64)
+	if err != nil || opID <= 0 {
+		s.renderNotice(w, true, "Missing operation ID to revert")
+		return
+	}
+	svc := s.buildAIService(r.Context())
+	if _, err := svc.RevertProposal(r.Context(), id, opID); err != nil {
+		s.renderNotice(w, true, "Revert failed: "+err.Error())
+		return
+	}
+	det, err := s.loadProposalDetail(r.Context(), id)
+	if err != nil {
+		s.renderNotice(w, false, fmt.Sprintf("Proposal #%d reverted", id))
+		return
+	}
+	s.renderTemplate(w, "proposal_detail", det)
+}
+
+func (s *Server) handleJobsPage(w http.ResponseWriter, r *http.Request) {
+	s.renderTemplate(w, "layout", pageVM{
+		Title:      "Jobs & History",
+		ActiveTab:  "jobs",
+		Counts:     s.loadNavCounts(r.Context()),
+		Jobs:       s.queryJobRows(r.Context()),
+		Operations: s.queryOperationRows(r.Context()),
+	})
+}
+
+func (s *Server) handleJobsTableUI(w http.ResponseWriter, r *http.Request) {
+	s.renderTemplate(w, "jobs_rows", s.queryJobRows(r.Context()))
+}
+
+func (s *Server) handleCancelJobUI(w http.ResponseWriter, r *http.Request) {
+	id, err := parsePathID(r, "id")
+	if err != nil {
+		s.renderNotice(w, true, err.Error())
+		return
+	}
+	if s.runner.Cancel(id) {
+		s.renderNotice(w, false, fmt.Sprintf("Cancellation requested for job #%d", id))
+		return
+	}
+	s.renderNotice(w, true, fmt.Sprintf("Job #%d is not currently active", id))
+}
+
+func (s *Server) handleOperationsTableUI(w http.ResponseWriter, r *http.Request) {
+	s.renderTemplate(w, "operations_rows", s.queryOperationRows(r.Context()))
+}
+
+func (s *Server) handleRevertOperationUI(w http.ResponseWriter, r *http.Request) {
+	id, err := parsePathID(r, "id")
+	if err != nil {
+		s.renderNotice(w, true, err.Error())
+		return
+	}
+	if _, err := s.revertOperationAndPublish(r.Context(), id); err != nil {
+		s.renderNotice(w, true, "Revert failed: "+err.Error())
+		return
+	}
+	s.renderTemplate(w, "operations_rows", s.queryOperationRows(r.Context()))
+}
+
+func (s *Server) handleSettingsPage(w http.ResponseWriter, r *http.Request) {
+	svc := s.buildAIService(r.Context())
+	activePrompt, _ := svc.ActivePrompt(r.Context())
+	history, _ := s.store.ListPromptRevisions(r.Context(), ai.PromptPurposeMetadataCleanup)
+	s.renderTemplate(w, "layout", pageVM{
+		Title:         "Settings",
+		ActiveTab:     "settings",
+		Counts:        s.loadNavCounts(r.Context()),
+		Settings:      s.currentSettingsResponse(r.Context()),
+		Prompt:        activePrompt,
+		PromptHistory: history,
+	})
+}
+
+func (s *Server) handleSaveSettingsUI(w http.ResponseWriter, r *http.Request) {
+	if err := r.ParseForm(); err != nil {
+		s.renderNotice(w, true, "Invalid form payload")
+		return
+	}
+	threshold, err := strconv.ParseFloat(strings.TrimSpace(r.FormValue("auto_apply_threshold")), 64)
+	if err != nil {
+		threshold = 0.90
+	}
+	updated, err := s.saveSettings(r.Context(), SettingsUpdateRequest{
+		Enabled:            r.FormValue("enabled") == "true",
+		ActiveProvider:     r.FormValue("active_provider"),
+		FallbackProvider:   r.FormValue("fallback_provider"),
+		AutoApplyThreshold: threshold,
+		LocalBaseURL:       r.FormValue("local_base_url"),
+		LocalModel:         r.FormValue("local_model"),
+		LocalAPIKey:        r.FormValue("local_api_key"),
+		GeminiBaseURL:      r.FormValue("gemini_base_url"),
+		GeminiModel:        r.FormValue("gemini_model"),
+		GeminiAPIKey:       r.FormValue("gemini_api_key"),
+	})
+	if err != nil {
+		s.renderNotice(w, true, "Failed to save settings: "+err.Error())
+		return
+	}
+	s.renderNotice(w, false, fmt.Sprintf("AI settings saved (provider=%s, threshold=%.2f, secrets=%s)", updated.ActiveProvider, updated.AutoApplyThreshold, updated.SecretBackend))
+}
+
+func (s *Server) handleClearKeyUI(w http.ResponseWriter, r *http.Request) {
+	prov := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("provider")))
+	var keyName string
+	switch prov {
+	case config.ProviderLocal:
+		keyName = secrets.KeyLocalAI
+	case config.ProviderGemini:
+		keyName = secrets.KeyGeminiAI
+	default:
+		s.renderNotice(w, true, "Unknown provider")
+		return
+	}
+	if err := s.secrets.Delete(keyName); err != nil {
+		s.renderNotice(w, true, "Failed clearing key: "+err.Error())
+		return
+	}
+	s.renderNotice(w, false, fmt.Sprintf("Cleared saved %s API key", prov))
+}
+
+func (s *Server) handleFetchModelsUI(w http.ResponseWriter, r *http.Request) {
+	_ = r.ParseForm()
+	prov := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("provider")))
+	var baseURL, apiKey, currentModel string
+	if prov == config.ProviderLocal {
+		baseURL = r.FormValue("local_base_url")
+		apiKey = r.FormValue("local_api_key")
+		currentModel = r.FormValue("local_model")
+	} else {
+		baseURL = r.FormValue("gemini_base_url")
+		apiKey = r.FormValue("gemini_api_key")
+		currentModel = r.FormValue("gemini_model")
+	}
+
+	models, err := s.listProviderModels(r.Context(), prov, baseURL, apiKey)
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	if err != nil {
+		_, _ = fmt.Fprintf(w, `<option value="%s">%s (fetch error: %s)</option>`,
+			template.HTMLEscapeString(currentModel),
+			template.HTMLEscapeString(currentModel),
+			template.HTMLEscapeString(err.Error()),
+		)
+		return
+	}
+	if len(models) == 0 {
+		_, _ = fmt.Fprint(w, `<option value="">(no models returned)</option>`)
+		return
+	}
+	for _, m := range models {
+		selected := ""
+		if m.ID == currentModel {
+			selected = " selected"
+		}
+		_, _ = fmt.Fprintf(w, `<option value="%s"%s>%s</option>`,
+			template.HTMLEscapeString(m.ID),
+			selected,
+			template.HTMLEscapeString(m.DisplayName),
+		)
+	}
+}
+
+func (s *Server) handleSavePromptUI(w http.ResponseWriter, r *http.Request) {
+	if err := r.ParseForm(); err != nil {
+		s.renderNotice(w, true, "Invalid prompt form")
+		return
+	}
+	svc := s.buildAIService(r.Context())
+	rev, created, err := svc.SavePrompt(r.Context(), r.FormValue("prompt_text"))
+	if err != nil {
+		s.renderNotice(w, true, "Prompt save failed: "+err.Error())
+		return
+	}
+	if !created {
+		s.renderNotice(w, false, fmt.Sprintf("Prompt unchanged (active: %s)", rev.Label()))
+		return
+	}
+	s.renderNotice(w, false, fmt.Sprintf("Saved new prompt revision %s", rev.Label()))
+}
+
+func (s *Server) handleScanActionUI(w http.ResponseWriter, r *http.Request) {
+	job, err := s.enqueueScan(r.Context())
+	if err != nil {
+		s.renderNotice(w, true, "Scan enqueue failed: "+err.Error())
+		return
+	}
+	s.renderNotice(w, false, fmt.Sprintf("Queued incoming scan job #%d", job.ID))
+}
+
+func (s *Server) handleRunActionUI(w http.ResponseWriter, r *http.Request) {
+	job, err := s.enqueuePipelineRun(r.Context(), false, true)
+	if err != nil {
+		s.renderNotice(w, true, "Pipeline run failed: "+err.Error())
+		return
+	}
+	s.renderNotice(w, false, fmt.Sprintf("Queued pipeline run job #%d (ready incoming books)", job.ID))
+}
+
+func (s *Server) handleLibrarySyncActionUI(w http.ResponseWriter, r *http.Request) {
+	job, err := s.enqueueLibrarySync(r.Context())
+	if err != nil {
+		s.renderNotice(w, true, "Library sync failed: "+err.Error())
+		return
+	}
+	s.renderNotice(w, false, fmt.Sprintf("Queued library import/sync job #%d", job.ID))
+}
+
+// --- ViewModel builders ---
+
+func (s *Server) queryIncomingRows(ctx context.Context, search, statusFilter string) []bookRowVM {
+	books, err := s.store.ListBooks(ctx, store.BookFilter{
+		Dispositions: []store.Disposition{
+			store.DispositionIncoming,
+			store.DispositionPendingReview,
+			store.DispositionQuarantined,
+		},
+		Search: search,
+		Limit:  500,
+	})
+	if err != nil {
+		return nil
+	}
+	pendingMap, _ := s.store.PendingProposalBookIDs(ctx)
+	threshold := s.effectiveConfig(ctx).AI.AutoApplyThreshold
+
+	rows := make([]bookRowVM, 0, len(books))
+	for _, b := range books {
+		_, hasPending := pendingMap[b.ForgeID]
+		inStatus := pipeline.IncomingStatus(b, threshold, hasPending)
+		if statusFilter != "" && inStatus != statusFilter {
+			continue
+		}
+		rows = append(rows, buildBookRowVM(b, inStatus, hasPending, false))
+	}
+	return rows
+}
+
+func (s *Server) queryLibraryRows(ctx context.Context, search, disp string) []bookRowVM {
+	filter := store.BookFilter{
+		Search: search,
+		Limit:  250,
+	}
+	if disp != "" {
+		filter.Disposition = store.Disposition(disp)
+	} else {
+		filter.Dispositions = []store.Disposition{store.DispositionShelved, store.DispositionMissing}
+	}
+	books, err := s.store.ListBooks(ctx, filter)
+	if err != nil {
+		return nil
+	}
+	pendingMap, _ := s.store.PendingProposalBookIDs(ctx)
+
+	rows := make([]bookRowVM, 0, len(books))
+	for _, b := range books {
+		_, hasPending := pendingMap[b.ForgeID]
+		rows = append(rows, buildBookRowVM(b, string(b.Disposition), hasPending, true))
+	}
+	return rows
+}
+
+func buildBookRowVM(b store.Book, status string, hasPending bool, isLibrary bool) bookRowVM {
+	series := b.Series
+	if series != "" && b.SeriesIndex != "" {
+		series = fmt.Sprintf("%s #%s", series, b.SeriesIndex)
+	}
+	canReady := pipeline.HasValidCoreMetadata(b.Author, b.Title)
+	readyTip := "Toggle inclusion in next pipeline run"
+	if !canReady {
+		readyTip = "Cannot mark ready: Author and Title are both required"
+	} else if b.IncludeInRun {
+		readyTip = "Included in next run (click to exclude)"
+	}
+
+	confText := ""
+	if b.MatchConfidence != nil {
+		confText = fmt.Sprintf("%.0f%%", *b.MatchConfidence*100)
+	}
+
+	label, cls := statusBadgeMeta(status)
+	return bookRowVM{
+		ForgeID:         b.ForgeID,
+		ShortID:         shortID(b.ForgeID),
+		Disposition:     string(b.Disposition),
+		IncomingStatus:  status,
+		StatusLabel:     label,
+		StatusClass:     cls,
+		Author:          b.Author,
+		Title:           b.Title,
+		FilenameHint:    filepath.Base(b.RelativePath),
+		SeriesDisplay:   series,
+		Format:          b.Format,
+		DurationDisplay: formatDuration(b.DurationSec),
+		AudibleASIN:     b.AudibleASIN,
+		IncludeInRun:    b.IncludeInRun,
+		CanMarkReady:    canReady,
+		ReadyTooltip:    readyTip,
+		HasPendingProp:  hasPending,
+		RuntimeWarning:  b.RuntimeWarning,
+		ConfidenceText:  confText,
+		TagStamped:      b.TagStamped,
+		IsLibrary:       isLibrary,
+	}
+}
+
+func statusBadgeMeta(status string) (label string, cssClass string) {
+	switch status {
+	case "ready":
+		return "ready", "badge-done"
+	case "needs_metadata":
+		return "needs metadata", "badge-failed"
+	case "runtime_mismatch":
+		return "runtime mismatch", "badge-pending"
+	case "pending_review":
+		return "pending review", "badge-pending"
+	case "unmatched":
+		return "unmatched", "badge-incoming"
+	case "quarantined":
+		return "quarantined", "badge-quarantined"
+	case "missing":
+		return "missing", "badge-failed"
+	case "shelved":
+		return "shelved", "badge-shelved"
+	default:
+		return status, "badge-" + status
+	}
+}
+
+func (s *Server) queryProposalItems(ctx context.Context, activeID int64) []proposalItemVM {
+	all, err := s.store.ListProposals(ctx, store.ProposalFilter{Limit: 100})
+	if err != nil {
+		return nil
+	}
+	items := make([]proposalItemVM, 0, len(all))
+	for _, p := range all {
+		title := shortID(p.ForgeID)
+		if book, err := s.store.GetBook(ctx, p.ForgeID); err == nil && book.Title != "" {
+			title = book.Title
+		}
+		items = append(items, proposalItemVM{
+			ID:              p.ID,
+			ForgeID:         p.ForgeID,
+			BookTitle:       title,
+			Status:          string(p.Status),
+			Provider:        p.Provider,
+			Model:           p.Model,
+			ConfidencePct:   p.Confidence * 100.0,
+			ConfidenceClass: confidenceClass(p.Confidence),
+			DiffSummary:     p.DiffSummary,
+			Active:          p.ID == activeID,
+		})
+	}
+	return items
+}
+
+func (s *Server) loadProposalDetail(ctx context.Context, id int64) (proposalDetailVM, error) {
+	prop, err := s.store.GetProposal(ctx, id)
+	if err != nil {
+		return proposalDetailVM{}, err
+	}
+	book, _ := s.store.GetBook(ctx, prop.ForgeID)
+
+	var parsed ai.CleanProposal
+	_ = json.Unmarshal([]byte(prop.ProposedJSON), &parsed)
+
+	strVal := func(p *string, fallback string) (string, bool) {
+		if p == nil {
+			return fallback, false
+		}
+		return *p, strings.TrimSpace(*p) != strings.TrimSpace(fallback)
+	}
+
+	curYear := ""
+	if book.Year != nil && *book.Year > 0 {
+		curYear = strconv.Itoa(*book.Year)
+	}
+	propYear := curYear
+	yearChanged := false
+	if parsed.Changes.Year != nil {
+		if *parsed.Changes.Year > 0 {
+			propYear = strconv.Itoa(*parsed.Changes.Year)
+		} else {
+			propYear = ""
+		}
+		yearChanged = propYear != curYear
+	}
+
+	addField := func(key, label, cur string, next *string) proposalFieldVM {
+		pv, ch := strVal(next, cur)
+		return proposalFieldVM{Key: key, Label: label, Current: cur, Proposed: pv, Changed: ch}
+	}
+
+	fields := []proposalFieldVM{
+		addField("author", "Author", book.Author, parsed.Changes.Author),
+		addField("title", "Title", book.Title, parsed.Changes.Title),
+		addField("album", "Album", book.Title, parsed.Changes.Album),
+		addField("subtitle", "Subtitle", book.Subtitle, parsed.Changes.Subtitle),
+		addField("series", "Series", book.Series, parsed.Changes.Series),
+		addField("series_index", "Series #", book.SeriesIndex, parsed.Changes.SeriesIndex),
+		addField("narrator", "Narrator", book.Narrator, parsed.Changes.Narrator),
+		{Key: "year", Label: "Year", Current: curYear, Proposed: propYear, Changed: yearChanged},
+		addField("audible_asin", "Audible ASIN", book.AudibleASIN, parsed.Changes.AudibleASIN),
+		addField("genre", "Genre", book.Genre, parsed.Changes.Genre),
+		addField("publisher", "Publisher", book.Publisher, parsed.Changes.Publisher),
+		addField("language", "Language", book.Language, parsed.Changes.Language),
+	}
+
+	var opID int64
+	if prop.Status == store.ProposalAutoApplied || prop.Status == store.ProposalApproved {
+		if ops, err := s.store.ListOperationsByBook(ctx, prop.ForgeID, 20); err == nil {
+			for _, op := range ops {
+				if op.Operation == store.OperationAIApply && op.RevertedAt == nil {
+					opID = op.ID
+					break
+				}
+			}
+		}
+	}
+
+	title := book.Title
+	if title == "" {
+		title = shortID(prop.ForgeID)
+	}
+	return proposalDetailVM{
+		ID:              prop.ID,
+		ForgeID:         prop.ForgeID,
+		ShortForgeID:    shortID(prop.ForgeID),
+		BookTitle:       title,
+		Status:          string(prop.Status),
+		Provider:        prop.Provider,
+		Model:           prop.Model,
+		PromptVersion:   prop.PromptVersion,
+		Reasoning:       parsed.Reasoning,
+		ConfidencePct:   prop.Confidence * 100.0,
+		ConfidenceClass: confidenceClass(prop.Confidence),
+		Fields:          fields,
+		CanRevert:       (prop.Status == store.ProposalAutoApplied || prop.Status == store.ProposalApproved) && opID > 0,
+		OperationID:     opID,
+	}, nil
+}
+
+func (s *Server) queryJobRows(ctx context.Context) []jobRowVM {
+	list, err := s.store.ListJobs(ctx, store.JobFilter{Limit: 100})
+	if err != nil {
+		return nil
+	}
+	rows := make([]jobRowVM, 0, len(list))
+	for _, j := range list {
+		fullBook := ""
+		shortBook := "—"
+		if j.ForgeID != nil {
+			fullBook = *j.ForgeID
+			shortBook = shortID(*j.ForgeID)
+		}
+		errText := ""
+		if j.Error != nil {
+			errText = *j.Error
+		}
+		started := "—"
+		if j.StartedAt != nil {
+			started = j.StartedAt.UTC().Format("2006-01-02 15:04:05")
+		}
+		rows = append(rows, jobRowVM{
+			ID:             j.ID,
+			Type:           string(j.Type),
+			Status:         string(j.Status),
+			ForgeID:        fullBook,
+			ShortForgeID:   shortBook,
+			ProgressPct:    j.ProgressPct,
+			ErrorText:      errText,
+			StartedDisplay: started,
+		})
+	}
+	return rows
+}
+
+func (s *Server) queryOperationRows(ctx context.Context) []operationRowVM {
+	list, err := s.store.ListRecentOperations(ctx, 100)
+	if err != nil {
+		return nil
+	}
+	rows := make([]operationRowVM, 0, len(list))
+	for _, op := range list {
+		modelDisp := op.ModelName
+		if op.Confidence != nil {
+			if modelDisp != "" {
+				modelDisp = fmt.Sprintf("%s (%.0f%%)", modelDisp, *op.Confidence*100.0)
+			} else {
+				modelDisp = fmt.Sprintf("%.0f%%", *op.Confidence*100.0)
+			}
+		}
+		if modelDisp == "" {
+			modelDisp = "—"
+		}
+		rows = append(rows, operationRowVM{
+			ID:             op.ID,
+			CreatedDisplay: op.CreatedAt.UTC().Format("2006-01-02 15:04:05"),
+			ForgeID:        op.ForgeID,
+			ShortForgeID:   shortID(op.ForgeID),
+			Operation:      string(op.Operation),
+			Source:         string(op.Source),
+			ModelDisplay:   modelDisp,
+			Reverted:       op.RevertedAt != nil,
+		})
+	}
+	return rows
+}
+
+func proposedMetadataFromForm(r *http.Request) *ai.ProposedMetadata {
+	optStr := func(key string) *string {
+		if !r.Form.Has(key) {
+			return nil
+		}
+		v := strings.TrimSpace(r.FormValue(key))
+		if v == "" {
+			return nil
+		}
+		return &v
+	}
+	meta := &ai.ProposedMetadata{
+		Author:      optStr("author"),
+		Title:       optStr("title"),
+		Album:       optStr("album"),
+		Subtitle:    optStr("subtitle"),
+		Series:      optStr("series"),
+		SeriesIndex: optStr("series_index"),
+		Narrator:    optStr("narrator"),
+		Genre:       optStr("genre"),
+		Publisher:   optStr("publisher"),
+		Language:    optStr("language"),
+		AudibleASIN: optStr("audible_asin"),
+	}
+	if rawYear := strings.TrimSpace(r.FormValue("year")); rawYear != "" {
+		if y, err := strconv.Atoi(rawYear); err == nil && y >= 1800 && y <= 2100 {
+			meta.Year = &y
+		}
+	}
+	return meta
+}
+
+func shortID(id string) string {
+	return identity.ShortID(id)
+}
+
+func confidenceClass(c float64) string {
+	switch {
+	case c >= 0.90:
+		return "conf-high"
+	case c >= 0.70:
+		return "conf-mid"
+	default:
+		return "conf-low"
+	}
+}
+
+func formatDuration(sec float64) string {
+	if sec <= 0 {
+		return "—"
+	}
+	total := int(sec)
+	h := total / 3600
+	m := (total % 3600) / 60
+	if h > 0 {
+		return fmt.Sprintf("%dh%02dm", h, m)
+	}
+	return fmt.Sprintf("%dm%02ds", m, total%60)
+}

@@ -1,0 +1,224 @@
+# forge — Usage Guide
+
+`forge` ingests, normalizes, converts, tags, and shelves audiobooks with an immutable `FORGE_ID`, full operation history/rollback, optional dual-provider AI metadata cleanup, and three synchronized interfaces — **Web UI**, **Bubble Tea TUI**, and **Headless CLI** — all backed by one single binary.
+
+---
+
+## 1. Quick Start
+
+1. **Start the daemon (HTTP/JSON API, SSE stream, and embedded Gruvbox Web UI):**
+   ```bash
+   forge serve --config ~/.config/forge/config.yaml
+   ```
+   By default it listens on `http://127.0.0.1:8484` (override with `--host 0.0.0.0 --port 8484` for LAN access).
+
+2. **Open the Web UI:** visit `http://127.0.0.1:8484` in your browser.
+
+3. **Connect the Bubble Tea TUI** (from the same host or another machine on your LAN):
+   ```bash
+   forge tui --server http://127.0.0.1:8484
+   ```
+
+4. **Check status or run headless CLI commands:**
+   ```bash
+   forge cli status
+   forge cli scan
+   ```
+
+---
+
+## 2. How the Deterministic Pipeline Works
+
+Drop new audiobooks (single `.m4b`/`.m4a`/`.mp3`/`.flac`/`.ogg`/`.opus` files, multi-track folders, or `.zip`/`.tar`/`.tar.gz`/`.tgz` archives) into `paths.incoming_dir`.
+
+When a pipeline run executes (`forge run`, Web UI **Run Pipeline**, or TUI `R`), `forge` performs these steps deterministically:
+
+1. **Safe Archive Extraction:** Extracts supported archives into collision-safe folders inside `incoming_dir` (rejecting Zip-Slip traversals, symlinks, and oversized entries) and moves the processed archive into `archive_dir`.
+2. **Scan:** Discovers single-file books and multi-track folders while ignoring hidden dotfiles, `duplicates/`, and in-progress files (`*.tmp.*`, `*.part.*`, `*.partial.*`, `*.forge-tmp.*`).
+3. **Settle Guard:** Samples file size and mtime, waits `safety.settle_seconds`, re-samples to ensure files are not actively changing, and checks `safety.min_age_seconds` to catch stalled transfers. (Bypass with `--skip-settle` on attended runs.)
+4. **Probe (`ffprobe`):** Reads duration, bitrate, channels, codec, chapters, and embedded artwork streams.
+5. **Identity (`FORGE_ID` + Fingerprint):**
+   - Reads an existing `FORGE_ID` tag if present.
+   - If tags were stripped, attempts to match an existing book by partial SHA-256 content fingerprint (first 1 MiB + last 1 MiB + duration + byte size).
+   - Otherwise mints a new UUIDv7 `FORGE_ID`.
+6. **Duplicate `FORGE_ID` Conflict Check:** If the same `FORGE_ID` already exists at another live path (for example, already shelved in `library_dir`), `forge` refuses to overwrite it, sets the incoming copy aside in `duplicates_dir`, and records a `duplicate_conflicts` entry in SQLite.
+7. **Convert (`ffmpeg`):**
+   - Multi-track folders and non-M4B formats convert to chaptered `.m4b` in `output_dir` (preserving embedded cover art and chapters), using `libfdk_aac` with automatic fallback to `aac`.
+   - Standard narration downcodes stereo to mono capped at `encoding.max_bitrate_kbps` (default `64k`). Full-cast / dramatised productions (e.g., GraphicAudio) preserve stereo.
+   - `remux` converts into `.m4b` at the source bitrate and channel count (stream-copying when already AAC).
+   - Original source files are moved to `archive_dir` — never deleted.
+8. **Safe Tag Write:** Stamps `FORGE_ID` and metadata onto the output via copy → write → verify → atomic rename (`safety.safe_tag_writes: true`), logging `before_json` / `after_json` to `operations_log`.
+9. **Atomic Shelve:** When `paths.library_dir` is configured, moves the `.m4b` atomically (hard link + unlink, or verified exclusive copy across filesystems) into the templated library path with case-insensitive collision safety (`(2)`, `(3)`…) and logs the move to `operations_log`.
+
+### Naming Templates
+Configured under `naming:` in `config.yaml`:
+
+```yaml
+naming:
+  shelf_template: "<author>/<series>/<series_part> - <album>"
+  filename_template: "<album> (<year>) [<asin>]"
+```
+
+Available placeholders: `<author>`, `<album>`, `<title>`, `<subtitle>`, `<series>`, `<series_part>` (zero-padded to 2 digits), `<narrator>`, `<asin>`, `<year>`, `<publisher>`, `<language>`, `<genre>`.
+
+- Bracketed runs whose tags are empty are dropped whole (`(<year>)` → nothing, not `()`).
+- Orphaned punctuation adjacent to empty tags is trimmed (`<series_part> - <album>` → `<album>` for standalone books).
+- Empty directory segments in `shelf_template` are omitted (no empty series folder for standalone books).
+- Illegal Windows/SMB characters in tag values (such as `:` in `Space: 1969`) are normalized to `_`.
+
+---
+
+## 3. Web UI Guide (Gruvbox HTMX)
+
+The Web UI is served at `http://<host>:<port>/` with a **Gruvbox Dark** default and a **Theme** button in the top bar for Gruvbox Light. Live updates stream automatically over `/api/events` (SSE).
+
+### Top Bar Controls
+- **Tabs:** `Library` (book count), `Review Inbox` (pending proposal badge), `Jobs & History` (active job badge), `Settings`.
+- **Actions:** `Scan` (enqueues a scan job), `Run Pipeline` (enqueues a full pipeline run), `Theme` (Gruvbox Dark/Light toggle).
+
+### Views & Keyboard Shortcuts
+1. **Library (`/`):**
+   - Information-dense `26px` monospace table (`FORGE_ID` prefix, status badge, author, title, series, format, duration, ASIN, and per-book **AI Clean** trigger).
+   - Instant filter/search via HTMX without page reloads.
+   - Shortcuts: `/` focuses search; `j` / `k` moves row selection.
+2. **Review Inbox (`/review`):**
+   - Split-pane view: pending and auto-applied proposals on the left with confidence color coding (green `>= 90%`, yellow `70–89%`, red `< 70%`).
+   - Right pane shows reasoning, prompt version, side-by-side **Current vs. Editable Proposed** field diffs, and action buttons.
+   - Shortcuts: `j` / `k` next/previous proposal, `a` Approve & Apply (including any inline edits you typed), `r` Reject, `u` Revert an applied proposal.
+3. **Jobs & History (`/jobs`):**
+   - **Live Job Queue:** Real-time SSE progress bars (`queued`/`running`/`done`/`failed`/`cancelled`) with **Cancel** buttons.
+   - **Operations History:** Audit trail of every `tag_write`, `move`, `convert`, `ai_apply`, and `revert` operation with one-click **Revert**.
+4. **Settings (`/settings`):**
+   - Enable/disable AI cleanup, choose active and fallback providers (`local` OpenAI-compatible and/or `gemini`), and tune `auto_apply_threshold`.
+   - Enter endpoint URL + API key, then click **Fetch Models** to query the live `/v1/models` or Gemini `/v1beta/models` endpoint and choose a model from the populated dropdown.
+   - Shows which cross-platform secret backend (`keyring` or `encrypted_file`) holds your API keys, with a **Clear** button to remove saved keys.
+   - Edit the **Metadata Cleanup Prompt Policy** directly; saving creates a new immutable revision in SQLite (`metadata_cleanup:v1`, `v2`, …) without affecting the enforced JSON response schema.
+
+---
+
+## 4. Bubble Tea TUI Guide
+
+Launch the Gruvbox terminal client against a running `forge serve` daemon:
+
+```bash
+forge tui --server http://127.0.0.1:8484
+```
+
+You can also export `FORGE_SERVER_URL=http://<host>:8484` to avoid passing `--server` each time.
+
+### TUI Keybindings
+| Key | Scope | Action |
+| --- | --- | --- |
+| `1` / `2` / `3` | Global | Switch between Library, Review Inbox, and Jobs & History |
+| `Tab` / `Shift+Tab` | Global | Cycle tabs |
+| `r` | Global | Force refresh from daemon |
+| `s` | Global | Enqueue a scan job |
+| `R` | Global | Enqueue a full pipeline run |
+| `q` / `Ctrl+C` | Global | Quit TUI |
+| `/` | Library | Live search filter (`Enter` or `Esc` to exit search) |
+| `j` / `k` or `↑` / `↓` | All tabs | Move selection cursor |
+| `c` | Library | Queue AI cleanup for selected book |
+| `a` | Review Inbox | Approve & apply selected pending proposal |
+| `x` | Review Inbox | Reject selected pending proposal |
+| `u` | Review / History | Revert applied AI operation or selected history operation |
+| `Space` / `h` / `l` | Jobs & History | Toggle focus between Job Queue and Operations History |
+| `x` | Jobs Queue | Cancel selected queued/running job |
+
+Any change performed in the Web UI or CLI pushes an SSE event that updates the TUI automatically.
+
+---
+
+## 5. Headless CLI Reference
+
+### Global Flags
+- `--config <path>`: Explicit YAML or TOML config file.
+- `--log-level <debug|info|warn|error>`: Override log verbosity.
+- `--server <url>`: Target `forge serve` base URL (overrides `FORGE_SERVER_URL` and `server.host`/`server.port`).
+
+### Subcommands
+```bash
+# Start HTTP/SSE daemon and embedded Web UI
+forge serve [--host 0.0.0.0] [--port 8484]
+
+# Launch Bubble Tea TUI client
+forge tui [--server http://127.0.0.1:8484]
+
+# Run a one-shot deterministic pipeline pass locally
+forge run [--skip-settle] [--no-shelve]
+
+# Print embedded version, commit, and build timestamp
+forge version
+```
+
+### `forge cli` Subcommands
+All `forge cli` commands talk to a running `forge serve` daemon when reachable, or fall back cleanly to local SQLite when `--local` is passed (or when no daemon is running and `--server` was not forced). Pass `--json` on any `forge cli` command for machine-readable JSON output.
+
+```bash
+# Show database/daemon health and book/proposal/job counts
+forge cli status [--local] [--json]
+
+# Trigger scan on daemon (or scan incoming_dir locally with --local)
+forge cli scan [--local] [--json]
+
+# List, approve, or reject AI proposals
+forge cli review [--status pending|auto_applied|approved|rejected|reverted|""] [--json]
+forge cli review --approve <proposal-id>
+forge cli review --reject <proposal-id>
+
+# Revert a recorded operation by ID
+forge cli revert <operation-id> [--local] [--json]
+```
+
+---
+
+## 6. AI Cleanup & Audible Metadata Lookup
+
+### Dual-Provider AI Behavior
+- **Local / OpenAI-Compatible (`local`):** Targets `/v1/chat/completions` (Ollama, llama.cpp, vLLM, Open WebUI) with `response_format: { "type": "json_object" }`.
+- **Gemini (`gemini`):** Targets Gemini `generateContent` with native `responseSchema` enforcement (`x-goog-api-key` header).
+- **Validation & Repair Retry:** Every proposal is strictly validated (confidence in `0.0–1.0`, matching `forge_id`, non-blank author/title/album, valid year/ASIN, no control chars or path traversal). Invalid output triggers a repair retry (and optional fallback provider) before gracefully routing the book to `pending_review`.
+- **Auto-Apply Threshold:** Proposals with `confidence >= ai.auto_apply_threshold` (default `0.90`) auto-apply via `pipeline.ApplyTagPatch`, stamp `operations_log` with `source="ai"` and `operation="ai_apply"`, and remain one-click revertible. Lower-confidence proposals land in `pending_review` without modifying files.
+
+### Audible Marketplace Rules
+- Supported English marketplaces: **`us`** (default), **`uk`**, **`au`**, and **`ca`**.
+- Results are cached in SQLite (`audible_cache`) for `audible.cache_ttl` (default 30 days) with automatic `429`/`Retry-After` backoff.
+- If a file carries an `AUDIBLE_LOCALE` tag outside those four countries (for example `germany`), `forge` refuses to silently query a foreign storefront and surfaces a warning asking whether to retry against the US marketplace (`allow_us_fallback=true`).
+
+---
+
+## 7. Reversibility & Rollback
+
+Every mutation writes `before_json` and `after_json` snapshots to `operations_log`:
+- **`tag_write` / `ai_apply`:** Restores every previous tag value on disk via safe copy-verify-rename and syncs SQLite book metadata.
+- **`move` (shelve):** Atomically moves the file back to its pre-shelve path, cleans up empty library directories, and restores previous SQLite `relative_path` and `disposition`.
+- **`convert`:** Restores the archived original from `archive_dir` back to `incoming_dir` and removes the converted output.
+
+Reverting stamps `reverted_at` on the original record (preventing double-revert) and appends a new `operation="revert"` audit entry.
+
+---
+
+## 8. REST & SSE API Reference
+
+All JSON endpoints live under `http://<host>:<port>/api`:
+
+| Method & Path | Purpose |
+| --- | --- |
+| `GET /api/health` | Service health, SQLite journal mode, schema version, secret backend |
+| `GET /api/books` | List books (`?q=`, `?disposition=`, `?limit=`, `?offset=`) |
+| `GET /api/books/{id}` | Single book with artifacts, operations, and proposals |
+| `POST /api/books/{id}/clean` | Enqueue an AI cleanup job (`?allow_us_fallback=true` optional) |
+| `GET /api/proposals` | List AI proposals (`?status=`, `?forge_id=`, `?limit=`, `?offset=`) |
+| `GET /api/proposals/{id}` | Single AI proposal |
+| `POST /api/proposals/{id}/approve` | Approve & apply proposal (optional JSON `{"changes":{...}}` edits) |
+| `POST /api/proposals/{id}/reject` | Reject proposal without modifying files |
+| `GET /api/jobs` | List jobs (`?status=`, `?type=`, `?forge_id=`, `?limit=`) |
+| `POST /api/jobs/{id}/cancel` | Cancel an active/queued job |
+| `POST /api/pipeline/scan` | Enqueue an incoming directory scan job |
+| `POST /api/pipeline/run` | Enqueue a full pipeline run (`?skip_settle=true` optional) |
+| `GET /api/operations` | List operations (`?forge_id=`, `?limit=`) |
+| `POST /api/operations/{id}/revert` | Revert a recorded operation |
+| `GET /api/settings` | Redacted AI/Audible settings and secret-configured flags |
+| `PUT /api/settings` | Save AI settings and securely store provided API keys |
+| `POST /api/settings/models` | Query live available models for `local` or `gemini` |
+| `GET /api/prompts` / `POST /api/prompts` | Read active prompt/history or mint a new prompt revision |
+| `GET /api/events` | Server-Sent Events (`text/event-stream`) live event stream |

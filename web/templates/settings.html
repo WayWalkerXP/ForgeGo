@@ -1,0 +1,139 @@
+{{define "settings_view"}}
+<div class="settings-wrap">
+  <div id="settings-feedback"></div>
+
+  <div class="settings-grid">
+    <div class="card">
+      <h2>AI Provider &amp; Model Settings</h2>
+      <form id="ai-settings-form"
+            hx-post="/ui/settings/save"
+            hx-target="#settings-feedback"
+            hx-swap="innerHTML">
+        <div class="form-row">
+          <label for="ai-enabled">Enable AI Cleanup</label>
+          <div class="inline-flex">
+            <input id="ai-enabled" type="checkbox" name="enabled" value="true" {{if .Settings.Enabled}}checked{{end}}>
+            <span class="muted">Secret store: <strong>{{.Settings.SecretBackend}}</strong></span>
+          </div>
+        </div>
+
+        <div class="form-row">
+          <label for="active-provider">Active Provider</label>
+          <select id="active-provider" name="active_provider">
+            <option value="local" {{if eq .Settings.ActiveProvider "local"}}selected{{end}}>local (OpenAI-compatible)</option>
+            <option value="gemini" {{if eq .Settings.ActiveProvider "gemini"}}selected{{end}}>gemini (Google Gemini API)</option>
+          </select>
+        </div>
+
+        <div class="form-row">
+          <label for="fallback-provider">Fallback Provider</label>
+          <select id="fallback-provider" name="fallback_provider">
+            <option value="" {{if eq .Settings.FallbackProvider ""}}selected{{end}}>none</option>
+            <option value="local" {{if eq .Settings.FallbackProvider "local"}}selected{{end}}>local</option>
+            <option value="gemini" {{if eq .Settings.FallbackProvider "gemini"}}selected{{end}}>gemini</option>
+          </select>
+        </div>
+
+        <div class="form-row">
+          <label for="auto-threshold">Auto-Apply Threshold</label>
+          <input id="auto-threshold" type="number" step="0.01" min="0" max="1" name="auto_apply_threshold" value="{{printf "%.2f" .Settings.AutoApplyThreshold}}">
+        </div>
+
+        <hr style="border: 0; border-top: 1px solid var(--border); margin: 10px 0;">
+
+        <div class="form-row">
+          <label for="local-base-url">Local Endpoint URL</label>
+          <input id="local-base-url" type="url" name="local_base_url" value="{{.Settings.LocalBaseURL}}" placeholder="http://127.0.0.1:11434/v1">
+        </div>
+
+        <div class="form-row">
+          <label for="local-api-key">Local API Key</label>
+          <div class="inline-flex">
+            <input id="local-api-key" type="password" name="local_api_key" placeholder="{{if .Settings.LocalAPIKeySet}}•••••••• (saved; leave blank to keep){{else}}optional bearer token{{end}}">
+            {{if .Settings.LocalAPIKeySet}}
+              <button type="button" class="btn btn-xs btn-danger"
+                      hx-post="/ui/settings/clear-key?provider=local"
+                      hx-target="#settings-feedback">Clear</button>
+            {{end}}
+          </div>
+        </div>
+
+        <div class="form-row">
+          <label for="local-model">Local Model</label>
+          <div class="inline-flex">
+            <select id="local-model" name="local_model">
+              {{if .Settings.LocalModel}}
+                <option value="{{.Settings.LocalModel}}" selected>{{.Settings.LocalModel}}</option>
+              {{else}}
+                <option value="">-- click Fetch Models --</option>
+              {{end}}
+            </select>
+            <button type="button" class="btn"
+                    hx-post="/ui/settings/models?provider=local"
+                    hx-include="#ai-settings-form"
+                    hx-target="#local-model"
+                    hx-swap="innerHTML">Fetch Models</button>
+          </div>
+        </div>
+
+        <hr style="border: 0; border-top: 1px solid var(--border); margin: 10px 0;">
+
+        <div class="form-row">
+          <label for="gemini-base-url">Gemini Base URL</label>
+          <input id="gemini-base-url" type="url" name="gemini_base_url" value="{{.Settings.GeminiBaseURL}}" placeholder="https://generativelanguage.googleapis.com">
+        </div>
+
+        <div class="form-row">
+          <label for="gemini-api-key">Gemini API Key</label>
+          <div class="inline-flex">
+            <input id="gemini-api-key" type="password" name="gemini_api_key" placeholder="{{if .Settings.GeminiAPIKeySet}}•••••••• (saved; leave blank to keep){{else}}enter Gemini API key{{end}}">
+            {{if .Settings.GeminiAPIKeySet}}
+              <button type="button" class="btn btn-xs btn-danger"
+                      hx-post="/ui/settings/clear-key?provider=gemini"
+                      hx-target="#settings-feedback">Clear</button>
+            {{end}}
+          </div>
+        </div>
+
+        <div class="form-row">
+          <label for="gemini-model">Gemini Model</label>
+          <div class="inline-flex">
+            <select id="gemini-model" name="gemini_model">
+              {{if .Settings.GeminiModel}}
+                <option value="{{.Settings.GeminiModel}}" selected>{{.Settings.GeminiModel}}</option>
+              {{else}}
+                <option value="gemini-2.5-flash" selected>gemini-2.5-flash</option>
+              {{end}}
+            </select>
+            <button type="button" class="btn"
+                    hx-post="/ui/settings/models?provider=gemini"
+                    hx-include="#ai-settings-form"
+                    hx-target="#gemini-model"
+                    hx-swap="innerHTML">Fetch Models</button>
+          </div>
+        </div>
+
+        <div style="margin-top: 10px; display: flex; justify-content: flex-end; gap: 8px;">
+          <button type="submit" class="btn btn-primary">Save AI Settings</button>
+        </div>
+      </form>
+    </div>
+
+    <div class="card">
+      <h2>Metadata Cleanup Prompt Policy ({{.Prompt.Label}})</h2>
+      <form hx-post="/ui/settings/prompt"
+            hx-target="#settings-feedback"
+            hx-swap="innerHTML">
+        <p class="muted" style="margin-bottom: 8px;">
+          Edits mint an immutable prompt revision in SQLite; the JSON schema contract is enforced automatically by forge.
+        </p>
+        <textarea name="prompt_text" rows="16" style="width: 100%; resize: vertical;">{{.Prompt.PromptText}}</textarea>
+        <div style="margin-top: 8px; display: flex; align-items: center; justify-content: space-between;">
+          <span class="muted">Revisions stored: {{len .PromptHistory}}</span>
+          <button type="submit" class="btn btn-primary">Save New Prompt Revision</button>
+        </div>
+      </form>
+    </div>
+  </div>
+</div>
+{{end}}

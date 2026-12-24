@@ -1,0 +1,214 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"sync"
+	"testing"
+	"testing/fstest"
+)
+
+func TestMigrate_IdempotentAndTracksHistory(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "migrate.sqlite3")
+
+	st, err := Open(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer st.Close()
+
+	ver, err := st.SchemaVersion(ctx)
+	if err != nil {
+		t.Fatalf("SchemaVersion: %v", err)
+	}
+	if ver != 3 {
+		t.Fatalf("SchemaVersion = %d, want 3", ver)
+	}
+
+	// Re-running Migrate must be a no-op.
+	if err := st.Migrate(ctx); err != nil {
+		t.Fatalf("second Migrate: %v", err)
+	}
+
+	applied, err := st.AppliedMigrations(ctx)
+	if err != nil {
+		t.Fatalf("AppliedMigrations: %v", err)
+	}
+	if len(applied) != 3 {
+		t.Fatalf("len(applied) = %d, want 3", len(applied))
+	}
+	if applied[0].Version != 1 || applied[0].Name != "initial" ||
+		applied[1].Version != 2 || applied[1].Name != "audible_and_prompts" ||
+		applied[2].Version != 3 || applied[2].Name != "incoming_library_workflow" {
+		t.Errorf("unexpected migration records: %+v", applied)
+	}
+	if applied[0].AppliedAt.IsZero() {
+		t.Error("expected non-zero AppliedAt timestamp")
+	}
+}
+
+func TestMigrate_IncrementalAndRollbackOnFailure(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "incremental.sqlite3")
+
+	st, err := Open(ctx, dbPath, WithSkipMigrate())
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer st.Close()
+
+	ver, err := st.SchemaVersion(ctx)
+	if err != nil {
+		t.Fatalf("SchemaVersion before migrate: %v", err)
+	}
+	if ver != 0 {
+		t.Fatalf("SchemaVersion before migrate = %d, want 0", ver)
+	}
+
+	if err := st.Migrate(ctx); err != nil {
+		t.Fatalf("initial Migrate: %v", err)
+	}
+
+	// Apply a failing migration 4 and confirm rollback leaves schema at v3 without creating the table.
+	failing := []migrationFile{
+		{version: 1, name: "initial", sql: "SELECT 1;"},
+		{version: 2, name: "audible_and_prompts", sql: "SELECT 1;"},
+		{version: 3, name: "incoming_library_workflow", sql: "SELECT 1;"},
+		{version: 4, name: "broken", sql: "CREATE TABLE should_rollback (id INTEGER PRIMARY KEY); THIS IS INVALID SQL;"},
+	}
+	if err := st.applyMigrations(ctx, failing); err == nil {
+		t.Fatal("expected error from broken migration, got nil")
+	}
+
+	ver, err = st.SchemaVersion(ctx)
+	if err != nil {
+		t.Fatalf("SchemaVersion after rollback: %v", err)
+	}
+	if ver != 3 {
+		t.Fatalf("SchemaVersion after failed migration = %d, want 3", ver)
+	}
+
+	var tableCount int
+	if err := st.readDB.QueryRowContext(
+		ctx,
+		"SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='should_rollback'",
+	).Scan(&tableCount); err != nil {
+		t.Fatalf("checking rolled-back table: %v", err)
+	}
+	if tableCount != 0 {
+		t.Fatalf("expected rolled-back table not to exist, got count=%d", tableCount)
+	}
+
+	// Now apply a valid v4 migration.
+	valid := []migrationFile{
+		{version: 1, name: "initial", sql: "SELECT 1;"},
+		{version: 2, name: "audible_and_prompts", sql: "SELECT 1;"},
+		{version: 3, name: "incoming_library_workflow", sql: "SELECT 1;"},
+		{version: 4, name: "extra_table", sql: "CREATE TABLE extra_table (id TEXT PRIMARY KEY, payload TEXT NOT NULL);"},
+	}
+	if err := st.applyMigrations(ctx, valid); err != nil {
+		t.Fatalf("valid v4 migration failed: %v", err)
+	}
+	ver, err = st.SchemaVersion(ctx)
+	if err != nil {
+		t.Fatalf("SchemaVersion after v4: %v", err)
+	}
+	if ver != 4 {
+		t.Fatalf("SchemaVersion = %d, want 4", ver)
+	}
+
+	// Running Migrate with only v3 known must return ErrSchemaNewer rather than downgrading.
+	if err := st.Migrate(ctx); !errors.Is(err, ErrSchemaNewer) {
+		t.Fatalf("Migrate on newer DB err = %v, want ErrSchemaNewer", err)
+	}
+}
+
+func TestLoadMigrations_ValidationErrors(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name  string
+		files fstest.MapFS
+	}{
+		{
+			name: "missing underscore separator",
+			files: fstest.MapFS{
+				"migrations/0001.sql": &fstest.MapFile{Data: []byte("SELECT 1;")},
+			},
+		},
+		{
+			name: "non-numeric version",
+			files: fstest.MapFS{
+				"migrations/abc_init.sql": &fstest.MapFile{Data: []byte("SELECT 1;")},
+			},
+		},
+		{
+			name: "duplicate version numbers",
+			files: fstest.MapFS{
+				"migrations/0001_first.sql":  &fstest.MapFile{Data: []byte("SELECT 1;")},
+				"migrations/0001_second.sql": &fstest.MapFile{Data: []byte("SELECT 2;")},
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			if _, err := loadMigrations(tt.files, "migrations"); err == nil {
+				t.Fatal("expected loadMigrations error, got nil")
+			}
+		})
+	}
+}
+
+func TestMigrate_ConcurrentOpenersOnFreshDB(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "concurrent-init.sqlite3")
+
+	const openers = 8
+	var (
+		wg    sync.WaitGroup
+		start = make(chan struct{})
+		errCh = make(chan error, openers)
+	)
+
+	for i := range openers {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			<-start
+			st, err := Open(ctx, dbPath)
+			if err != nil {
+				errCh <- fmt.Errorf("opener %d: %w", id, err)
+				return
+			}
+			defer st.Close()
+
+			ver, err := st.SchemaVersion(ctx)
+			if err != nil {
+				errCh <- fmt.Errorf("opener %d schema version: %w", id, err)
+				return
+			}
+			if ver != 3 {
+				errCh <- fmt.Errorf("opener %d schema version = %d, want 3", id, ver)
+			}
+		}(i)
+	}
+
+	close(start)
+	wg.Wait()
+	close(errCh)
+
+	for err := range errCh {
+		t.Fatalf("concurrent migration opener failed: %v", err)
+	}
+}

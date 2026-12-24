@@ -1,0 +1,266 @@
+package media
+
+import (
+	"context"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/Sorrow446/go-mp4tag"
+	"github.com/bogem/id3v2/v2"
+	"github.com/go-flac/go-flac/v2"
+
+	"github.com/waywalkerxp/forgego/internal/identity"
+)
+
+// ErrNoCover indicates an audio file has no embedded cover artwork.
+var ErrNoCover = errors.New("no embedded cover art")
+
+const maxCoverDownloadBytes = 8 << 20 // 8 MiB
+
+// ExtractCover returns the embedded front cover image bytes and MIME type from audioPath.
+// Returns ErrNoCover when no embedded artwork is present.
+func ExtractCover(_ context.Context, audioPath string) ([]byte, string, error) {
+	switch extKind(audioPath) {
+	case "mp4":
+		f, err := mp4tag.Open(audioPath)
+		if err != nil {
+			return nil, "", fmt.Errorf("opening MP4 %q for cover: %w", audioPath, err)
+		}
+		defer f.Close()
+		t, err := f.Read()
+		if err != nil {
+			return nil, "", fmt.Errorf("reading MP4 cover %q: %w", audioPath, err)
+		}
+		if t == nil || len(t.Pictures) == 0 || len(t.Pictures[0].Data) == 0 {
+			return nil, "", ErrNoCover
+		}
+		data := t.Pictures[0].Data
+		return data, detectImageMIME(data, t.Pictures[0].Format), nil
+
+	case "mp3":
+		tag, err := id3v2.Open(audioPath, id3v2.Options{Parse: true})
+		if err != nil {
+			return nil, "", fmt.Errorf("opening MP3 %q for cover: %w", audioPath, err)
+		}
+		defer tag.Close()
+		frames := tag.GetFrames(tag.CommonID("Attached picture"))
+		for _, fr := range frames {
+			if pic, ok := fr.(id3v2.PictureFrame); ok && len(pic.Picture) > 0 {
+				mime := strings.TrimSpace(pic.MimeType)
+				if mime == "" {
+					mime = http.DetectContentType(pic.Picture)
+				}
+				return pic.Picture, mime, nil
+			}
+		}
+		return nil, "", ErrNoCover
+
+	case "flac":
+		f, err := flac.ParseFile(audioPath)
+		if err != nil {
+			return nil, "", fmt.Errorf("opening FLAC %q for cover: %w", audioPath, err)
+		}
+		for _, block := range f.Meta {
+			if block.Type == flac.Picture {
+				if data, mime, ok := parseFLACPictureBlock(block.Data); ok {
+					return data, mime, nil
+				}
+			}
+		}
+		return nil, "", ErrNoCover
+
+	default:
+		// Also check for a sidecar cover.jpg / cover.png next to the file.
+		if data, mime, ok := readFolderCover(filepath.Dir(audioPath)); ok {
+			return data, mime, nil
+		}
+		return nil, "", ErrNoCover
+	}
+}
+
+// ExtractCoverOrFolder checks embedded artwork first, then falls back to common
+// cover image filenames (cover.jpg, cover.png, folder.jpg) in the same folder.
+func ExtractCoverOrFolder(ctx context.Context, audioPath string) ([]byte, string, error) {
+	data, mime, err := ExtractCover(ctx, audioPath)
+	if err == nil {
+		return data, mime, nil
+	}
+	if data, mime, ok := readFolderCover(filepath.Dir(audioPath)); ok {
+		return data, mime, nil
+	}
+	return nil, "", err
+}
+
+func readFolderCover(dir string) ([]byte, string, bool) {
+	for _, name := range []string{"cover.jpg", "cover.jpeg", "cover.png", "folder.jpg", "folder.png"} {
+		p := filepath.Join(dir, name)
+		info, err := os.Stat(p)
+		if err != nil || info.IsDir() || info.Size() == 0 || info.Size() > maxCoverDownloadBytes {
+			continue
+		}
+		data, err := os.ReadFile(p)
+		if err == nil && len(data) > 0 {
+			return data, http.DetectContentType(data), true
+		}
+	}
+	return nil, "", false
+}
+
+// EmbedCover writes cover image bytes into an M4B/MP4 or MP3 audio file safely.
+func EmbedCover(_ context.Context, audioPath string, imgData []byte, safe bool) error {
+	if len(imgData) == 0 {
+		return fmt.Errorf("empty cover image data")
+	}
+	mime := http.DetectContentType(imgData)
+	imgType := mp4tag.ImageTypeAuto
+	switch mime {
+	case "image/jpeg":
+		imgType = mp4tag.ImageTypeJPEG
+	case "image/png":
+		imgType = mp4tag.ImageTypePNG
+	}
+
+	switch extKind(audioPath) {
+	case "mp4":
+		return identity.SafeModifyFile(
+			audioPath,
+			safe,
+			func(p string) error {
+				f, err := mp4tag.Open(p)
+				if err != nil {
+					return err
+				}
+				defer f.Close()
+				return f.Write(&mp4tag.MP4Tags{
+					Pictures: []*mp4tag.MP4Picture{{
+						Format: imgType,
+						Data:   imgData,
+					}},
+				}, []string{"allpictures"})
+			},
+			func(p string) error {
+				_, err := readMP4Tags(p)
+				return err
+			},
+		)
+
+	case "mp3":
+		return identity.SafeModifyFile(
+			audioPath,
+			safe,
+			func(p string) error {
+				tag, err := id3v2.Open(p, id3v2.Options{Parse: true})
+				if err != nil {
+					return err
+				}
+				defer tag.Close()
+				tag.DeleteFrames(tag.CommonID("Attached picture"))
+				tag.AddAttachedPicture(id3v2.PictureFrame{
+					Encoding:    id3v2.EncodingUTF8,
+					MimeType:    mime,
+					PictureType: id3v2.PTFrontCover,
+					Description: "Front Cover",
+					Picture:     imgData,
+				})
+				return tag.Save()
+			},
+			func(p string) error {
+				_, err := readMP3Tags(p)
+				return err
+			},
+		)
+
+	default:
+		return fmt.Errorf("%w: cover embedding unsupported for %q", identity.ErrUnsupportedFormat, filepath.Ext(audioPath))
+	}
+}
+
+// DownloadCover fetches an image from an http/https URL with size and content-type validation.
+func DownloadCover(ctx context.Context, rawURL string, client *http.Client) ([]byte, string, error) {
+	u := strings.TrimSpace(rawURL)
+	if !strings.HasPrefix(u, "https://") && !strings.HasPrefix(u, "http://") {
+		return nil, "", fmt.Errorf("invalid cover URL scheme: %q", rawURL)
+	}
+	if client == nil {
+		client = &http.Client{Timeout: 15 * time.Second}
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return nil, "", fmt.Errorf("building cover request: %w", err)
+	}
+	req.Header.Set("User-Agent", "forge-audiobook-manager/1.0")
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, "", fmt.Errorf("downloading cover: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, "", fmt.Errorf("cover download returned HTTP %d", resp.StatusCode)
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxCoverDownloadBytes+1))
+	if err != nil {
+		return nil, "", fmt.Errorf("reading cover response: %w", err)
+	}
+	if len(data) == 0 {
+		return nil, "", fmt.Errorf("downloaded cover image is empty")
+	}
+	if len(data) > maxCoverDownloadBytes {
+		return nil, "", fmt.Errorf("cover image exceeds %d bytes", maxCoverDownloadBytes)
+	}
+	mime := http.DetectContentType(data)
+	if !strings.HasPrefix(mime, "image/") {
+		return nil, "", fmt.Errorf("cover URL did not return an image (got %q)", mime)
+	}
+	return data, mime, nil
+}
+
+func detectImageMIME(data []byte, format mp4tag.ImageType) string {
+	switch format {
+	case mp4tag.ImageTypeJPEG:
+		return "image/jpeg"
+	case mp4tag.ImageTypePNG:
+		return "image/png"
+	default:
+		return http.DetectContentType(data)
+	}
+}
+
+func parseFLACPictureBlock(raw []byte) ([]byte, string, bool) {
+	// RFC 9639 METADATA_BLOCK_PICTURE layout:
+	// uint32 pictureType, uint32 mimeLen, mime, uint32 descLen, desc,
+	// uint32 width, uint32 height, uint32 depth, uint32 colors, uint32 dataLen, data
+	if len(raw) < 8 {
+		return nil, "", false
+	}
+	off := 4 // skip pictureType
+	mimeLen := int(binary.BigEndian.Uint32(raw[off : off+4]))
+	off += 4
+	if mimeLen < 0 || off+mimeLen+4 > len(raw) {
+		return nil, "", false
+	}
+	mime := strings.TrimSpace(string(raw[off : off+mimeLen]))
+	off += mimeLen
+	descLen := int(binary.BigEndian.Uint32(raw[off : off+4]))
+	off += 4
+	if descLen < 0 || off+descLen+20 > len(raw) {
+		return nil, "", false
+	}
+	off += descLen + 16 // skip description + width/height/depth/colors
+	dataLen := int(binary.BigEndian.Uint32(raw[off : off+4]))
+	off += 4
+	if dataLen <= 0 || off+dataLen > len(raw) {
+		return nil, "", false
+	}
+	img := append([]byte(nil), raw[off:off+dataLen]...)
+	if mime == "" {
+		mime = http.DetectContentType(img)
+	}
+	return img, mime, true
+}

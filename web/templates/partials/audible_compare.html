@@ -1,0 +1,131 @@
+{{define "audible_compare"}}
+{{if .IsLibrary}}
+  <div class="notice notice-warn" style="margin-bottom: 10px;">
+    <strong>Library book:</strong> Confirming will write tags <strong>immediately</strong> to both SQLite and the audio file on disk (logged in Operations History for rollback).
+  </div>
+{{else}}
+  <div class="notice" style="margin-bottom: 10px;">
+    <strong>Incoming book:</strong> Confirming writes metadata to SQLite only. Changes are written to the M4B when <strong>Run Ready</strong> runs.
+  </div>
+{{end}}
+
+{{if .RuntimeWarning}}
+  <div class="notice notice-warn" style="margin-bottom: 10px;">
+    <strong>⚠ {{.RuntimeWarning}}</strong> — Audible metadata is pre-filled below; verify Narrator/edition before marking ready.
+  </div>
+{{end}}
+
+{{if .MissingCoreMeta}}
+  <div class="notice notice-err" style="margin-bottom: 10px;">
+    <strong>⚠ Audible returned a blank Author or Title.</strong> Fill in both fields below before marking ready.
+  </div>
+{{end}}
+
+<form id="audible-compare-form"
+      hx-post="/ui/books/{{.Book.ForgeID}}/metadata"
+      hx-target="#modal-root"
+      hx-swap="innerHTML">
+  <input type="hidden" name="tab" value="{{.Tab}}">
+  <input type="hidden" name="cover_url" value="{{.AudibleCoverURL}}">
+  <input type="hidden" name="match_confidence" value="{{printf "%.2f" .ConfidenceRaw}}">
+  <input type="hidden" name="runtime_warning" value="{{.RuntimeWarning}}">
+
+  <div class="compare-covers">
+    <div class="compare-cover-col">
+      <div class="compare-col-title">CURRENT METADATA &amp; COVER</div>
+      <div style="display:flex;gap:12px;align-items:center;">
+        <div class="cover-box cover-box-sm">
+          <img src="/api/books/{{.Book.ForgeID}}/cover"
+               alt="Current cover"
+               class="cover-img"
+               onerror="this.style.display='none'; this.nextElementSibling.style.display='flex';">
+          <div class="cover-placeholder" style="display:none;">No Cover</div>
+        </div>
+        <div style="font-size:11px;">
+          <div>Local Runtime: <strong>{{.LocalRuntime}}</strong></div>
+          <div class="muted">Format: {{.Book.Format}}</div>
+          <div class="muted" style="word-break:break-all;">{{.Book.RelativePath}}</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="compare-cover-col">
+      <div class="compare-col-title">
+        AUDIBLE MATCH ({{.CandidateASIN}})
+        <span class="{{.ConfidenceClass}}" style="margin-left:6px;">{{printf "%.0f%%" .ConfidencePct}}</span>
+      </div>
+      <div style="display:flex;gap:12px;align-items:center;">
+        <div class="cover-box cover-box-sm">
+          {{if .AudibleCoverURL}}
+            <img src="{{.AudibleCoverURL}}" alt="Audible cover" class="cover-img">
+          {{else}}
+            <div class="cover-placeholder">No Cover</div>
+          {{end}}
+        </div>
+        <div style="font-size:11px;">
+          <div>Audible Runtime: <strong>{{.AudibleRuntime}}</strong></div>
+          {{if .AudibleCoverURL}}
+            <label style="display:flex;align-items:center;gap:6px;margin-top:8px;cursor:pointer;color:var(--fg0);">
+              <input type="checkbox" name="use_audible_cover" value="true">
+              Use Audible cover art
+            </label>
+          {{else}}
+            <div class="muted" style="margin-top:6px;">No Audible cover available</div>
+          {{end}}
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <table class="diff-table" style="margin-top: 10px;">
+    <thead>
+      <tr>
+        <th style="width: 140px;">Field</th>
+        <th style="width: 36%;">Current Value</th>
+        <th>Audible Value (editable before saving)</th>
+      </tr>
+    </thead>
+    <tbody>
+      {{range .Fields}}
+      <tr class="{{if .Changed}}diff-changed{{end}}">
+        <td><strong>{{.Label}}</strong></td>
+        <td class="{{if .Changed}}diff-old{{else}}muted{{end}}">
+          {{if eq .Key "comment"}}
+            <div class="comment-current">{{if .Current}}{{.Current}}{{else}}<em>(empty)</em>{{end}}</div>
+          {{else}}
+            {{if .Current}}{{.Current}}{{else}}<em>(empty)</em>{{end}}
+          {{end}}
+        </td>
+        <td>
+          {{if eq .Key "comment"}}
+            <textarea name="{{.Key}}" rows="6" class="comment-textarea {{if .Changed}}diff-new{{end}}">{{.Proposed}}</textarea>
+          {{else}}
+            <input type="text"
+                   name="{{.Key}}"
+                   value="{{.Proposed}}"
+                   class="{{if .Changed}}diff-new{{end}}"
+                   style="width:100%;">
+          {{end}}
+        </td>
+      </tr>
+      {{end}}
+    </tbody>
+  </table>
+
+  <div class="modal-footer">
+    <button type="button" class="btn"
+            hx-get="/ui/books/{{.Book.ForgeID}}/modal?tab={{.Tab}}&amp;mode=audible"
+            hx-target="#modal-root"
+            hx-swap="innerHTML">← Back to Audible Search</button>
+    <div style="display:flex;gap:8px;">
+      <button type="button" class="btn" onclick="forgeCloseModal()">Cancel</button>
+      {{if .IsLibrary}}
+        <button type="submit" class="btn btn-warn">Save &amp; Write Tags</button>
+      {{else}}
+        <button type="submit" class="btn">Save (Staged)</button>
+        <button type="submit" name="mark_ready" value="true" class="btn btn-ok">Save &amp; Mark Ready</button>
+      {{end}}
+    </div>
+  </div>
+</form>
+{{end}}

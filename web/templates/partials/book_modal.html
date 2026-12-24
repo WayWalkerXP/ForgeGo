@@ -1,0 +1,188 @@
+{{define "book_modal"}}
+<div class="modal-backdrop" onclick="if (event.target === this) forgeCloseModal()">
+  <div class="modal-dialog" role="dialog" aria-modal="true" data-forge-id="{{.Book.ForgeID}}" data-tab="{{.Tab}}">
+    <div class="modal-header">
+      <div>
+        <h2 class="modal-title">
+          {{if .Book.Title}}{{.Book.Title}}{{else}}{{.Filename}}{{end}}
+        </h2>
+        <div class="muted" style="font-size: 11px;">
+          FORGE_ID <span title="{{.Book.ForgeID}}">{{.ShortID}}</span>
+          · {{if .IsLibrary}}Library{{else}}Incoming{{end}}
+          · {{.Book.Format}} · Local runtime: <strong>{{.DurationDisplay}}</strong>
+          · <span title="{{.Book.RelativePath}}">{{.Filename}}</span>
+        </div>
+      </div>
+      <div class="modal-header-actions">
+        {{if .AudibleEnabled}}
+          <button type="button" class="btn btn-xs"
+                  hx-get="/ui/books/{{.Book.ForgeID}}/modal?tab={{.Tab}}&amp;mode={{if eq .Mode "audible"}}edit{{else}}audible{{end}}"
+                  hx-target="#modal-root"
+                  hx-swap="innerHTML">
+            {{if eq .Mode "audible"}}← Edit Metadata{{else}}Lookup Audible{{end}}
+          </button>
+        {{end}}
+        <button type="button" class="btn btn-xs" onclick="forgeCloseModal()" title="Close (Esc)">✕</button>
+      </div>
+    </div>
+
+    <div id="modal-error"></div>
+
+    <div id="modal-body" class="modal-body">
+      {{if .IsLibrary}}
+        <div class="notice notice-warn" style="margin-bottom: 10px;">
+          <strong>Library book:</strong> Saving will write tags <strong>immediately</strong> to both SQLite and the audio file on disk (logged in Operations History for rollback).
+        </div>
+      {{else}}
+        <div class="notice" style="margin-bottom: 10px;">
+          <strong>Incoming book:</strong> Changes are staged in SQLite only and written to the M4B when <strong>Run Ready</strong> processes this book.
+        </div>
+      {{end}}
+
+      {{if .Book.RuntimeWarning}}
+        <div class="notice notice-warn" style="margin-bottom: 10px;">
+          <strong>⚠ {{.Book.RuntimeWarning}}</strong>
+        </div>
+      {{end}}
+
+      {{if eq .Mode "audible"}}
+        <div class="audible-search-panel">
+          <form hx-post="/ui/books/{{.Book.ForgeID}}/audible/search"
+                hx-target="#audible-results"
+                hx-swap="innerHTML"
+                class="audible-search-form">
+            <input type="hidden" name="tab" value="{{.Tab}}">
+            <div class="audible-search-grid">
+              <div class="field">
+                <label for="aud-search-title">Title</label>
+                <input id="aud-search-title" type="text" name="search_title" value="{{.Book.Title}}" placeholder="Book title">
+              </div>
+              <div class="field">
+                <label for="aud-search-author">Author</label>
+                <input id="aud-search-author" type="text" name="search_author" value="{{.Book.Author}}" placeholder="Author name">
+              </div>
+              <div class="field">
+                <label for="aud-search-asin">ASIN <span class="muted">(overrides Title/Author if set)</span></label>
+                <div style="display:flex;gap:4px;">
+                  <input id="aud-search-asin" type="text" name="search_asin" value="{{.Book.AudibleASIN}}" placeholder="e.g. B07..." style="flex:1;">
+                  <button type="button" class="btn btn-xs" title="Clear ASIN to search by Title & Author"
+                          onclick="document.getElementById('aud-search-asin').value=''">×</button>
+                </div>
+              </div>
+              <div class="field" style="max-width: 96px;">
+                <label for="aud-search-region">Region</label>
+                <select id="aud-search-region" name="search_region">
+                  <option value="us" {{if eq .DefaultRegion "us"}}selected{{end}}>US</option>
+                  <option value="uk" {{if eq .DefaultRegion "uk"}}selected{{end}}>UK</option>
+                  <option value="au" {{if eq .DefaultRegion "au"}}selected{{end}}>AU</option>
+                  <option value="ca" {{if eq .DefaultRegion "ca"}}selected{{end}}>CA</option>
+                </select>
+              </div>
+            </div>
+            <div style="display:flex;align-items:center;justify-content:space-between;margin-top:8px;">
+              <span class="muted" style="font-size:11px;">
+                If ASIN is supplied, Audible is queried directly by ASIN; otherwise Title &amp; Author are searched.
+              </span>
+              <button type="submit" class="btn btn-primary">Query Audible</button>
+            </div>
+          </form>
+          <div id="audible-results" class="audible-results">
+            <div class="muted" style="padding: 16px 0; text-align: center;">
+              Adjust Title, Author, or ASIN above and click <strong>Query Audible</strong> to fetch ranked matches.
+            </div>
+          </div>
+        </div>
+      {{else}}
+        <form id="book-edit-form"
+              hx-post="/ui/books/{{.Book.ForgeID}}/metadata"
+              hx-target="#modal-root"
+              hx-swap="innerHTML">
+          <input type="hidden" name="tab" value="{{.Tab}}">
+          <input type="hidden" name="cover_url" value="{{.Book.CoverURL}}">
+          <div class="editor-grid">
+            <div class="editor-left">
+              <div class="cover-box">
+                <img src="/api/books/{{.Book.ForgeID}}/cover"
+                     alt="Current cover"
+                     class="cover-img"
+                     onerror="this.style.display='none'; this.nextElementSibling.style.display='flex';">
+                <div class="cover-placeholder" style="display:none;">No Embedded Cover</div>
+              </div>
+              <div class="meta-summary">
+                <div><span class="muted">Path:</span> <code style="word-break:break-all;">{{.Book.RelativePath}}</code></div>
+                <div><span class="muted">Format:</span> {{.Book.Format}}</div>
+                <div><span class="muted">Local Runtime:</span> <strong>{{.DurationDisplay}}</strong></div>
+                <div><span class="muted">Tag Stamped:</span> {{if .Book.TagStamped}}Yes (embedded){{else}}No (.forge_id sidecar / staged){{end}}</div>
+              </div>
+            </div>
+            <div class="editor-right">
+              <div class="field-grid-2">
+                <div class="field">
+                  <label>Author (Artist) <span style="color:var(--red);">*</span></label>
+                  <input type="text" name="author" value="{{.Book.Author}}" required>
+                </div>
+                <div class="field">
+                  <label>Title (Album) <span style="color:var(--red);">*</span></label>
+                  <input type="text" name="title" value="{{.Book.Title}}" required>
+                </div>
+                <div class="field">
+                  <label>Subtitle</label>
+                  <input type="text" name="subtitle" value="{{.Book.Subtitle}}">
+                </div>
+                <div class="field">
+                  <label>Narrator</label>
+                  <input type="text" name="narrator" value="{{.Book.Narrator}}">
+                </div>
+                <div class="field">
+                  <label>Series</label>
+                  <input type="text" name="series" value="{{.Book.Series}}">
+                </div>
+                <div class="field">
+                  <label>Series #</label>
+                  <input type="text" name="series_index" value="{{.Book.SeriesIndex}}" placeholder="e.g. 1, 2.5">
+                </div>
+                <div class="field">
+                  <label>Year</label>
+                  <input type="text" name="year" value="{{.YearStr}}" placeholder="e.g. 2024">
+                </div>
+                <div class="field">
+                  <label>Audible ASIN</label>
+                  <input type="text" name="audible_asin" value="{{.Book.AudibleASIN}}" placeholder="10-char ASIN">
+                </div>
+                <div class="field">
+                  <label>Genre</label>
+                  <input type="text" name="genre" value="{{.Book.Genre}}">
+                </div>
+                <div class="field">
+                  <label>Publisher</label>
+                  <input type="text" name="publisher" value="{{.Book.Publisher}}">
+                </div>
+                <div class="field">
+                  <label>Language</label>
+                  <input type="text" name="language" value="{{.Book.Language}}">
+                </div>
+              </div>
+              <div class="field" style="margin-top:8px;">
+                <label>Description / Comment</label>
+                <textarea name="comment" rows="6" class="comment-textarea">{{.Book.Comment}}</textarea>
+              </div>
+            </div>
+          </div>
+
+          <div class="modal-footer">
+            <button type="button" class="btn" onclick="forgeCloseModal()">Cancel</button>
+            <div style="display:flex;gap:8px;">
+              {{if .IsLibrary}}
+                <button type="submit" class="btn btn-warn">Save &amp; Write Tags</button>
+              {{else}}
+                <button type="submit" class="btn">Save (Staged)</button>
+                <button type="submit" name="mark_ready" value="true" class="btn btn-ok">Save &amp; Mark Ready</button>
+              {{end}}
+            </div>
+          </div>
+        </form>
+      {{end}}
+    </div>
+  </div>
+</div>
+{{end}}

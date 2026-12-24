@@ -1,0 +1,31 @@
+{{define "review_view"}}
+<div class="toolbar">
+  <div class="toolbar-group">
+    <strong style="color: var(--orange);">AI Proposal Review Inbox</strong>
+    <span class="muted">Pending &amp; auto-applied metadata proposals</span>
+  </div>
+  <div class="toolbar-group muted">
+    <span><span class="kbd">j</span>/<span class="kbd">k</span> navigate</span>
+    <span><span class="kbd">a</span> approve</span>
+    <span><span class="kbd">r</span> reject</span>
+    <span><span class="kbd">u</span> revert</span>
+  </div>
+</div>
+
+<div class="split-pane">
+  <aside class="pane-left"
+         id="proposal-list"
+         hx-get="/ui/proposals/list"
+         hx-trigger="sse:proposal.created, sse:proposal.resolved">
+    {{template "proposal_list" .Proposals}}
+  </aside>
+
+  <section class="pane-right" id="proposal-detail">
+    {{if .SelectedProposal}}
+      {{template "proposal_detail" .SelectedProposal}}
+    {{else}}
+      <div class="empty-state">Select a proposal on the left to inspect its diff and approve, edit, reject, or revert.</div>
+    {{end}}
+  </section>
+</div>
+{{end}}

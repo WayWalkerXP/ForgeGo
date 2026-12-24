@@ -1,0 +1,30 @@
+{{define "jobs_rows"}}
+{{if not .}}
+<tr>
+  <td colspan="8" class="empty-state">No jobs recorded yet.</td>
+</tr>
+{{else}}
+{{range .}}
+<tr data-row="job-{{.ID}}">
+  <td class="muted">#{{.ID}}</td>
+  <td>{{.Type}}</td>
+  <td><span class="badge badge-{{.Status}}">{{.Status}}</span></td>
+  <td class="muted"{{if .ForgeID}} title="{{.ForgeID}}"{{end}}>{{.ShortForgeID}}</td>
+  <td>
+    <span class="progress-track"><span class="progress-fill" style="width: {{printf "%.0f" .ProgressPct}}%;"></span></span>
+    <span>{{printf "%.0f%%" .ProgressPct}}</span>
+  </td>
+  <td style="color: var(--red);" title="{{.ErrorText}}">{{.ErrorText}}</td>
+  <td class="muted">{{.StartedDisplay}}</td>
+  <td style="text-align: right;">
+    {{if or (eq .Status "queued") (eq .Status "running")}}
+      <button class="btn btn-xs btn-danger"
+              hx-post="/ui/jobs/{{.ID}}/cancel"
+              hx-target="#toast-area"
+              hx-swap="innerHTML">Cancel</button>
+    {{end}}
+  </td>
+</tr>
+{{end}}
+{{end}}
+{{end}}

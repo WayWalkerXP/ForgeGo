@@ -1,0 +1,54 @@
+{{define "library_view"}}
+<div class="toolbar">
+  <form class="toolbar-group"
+        hx-get="/ui/books/table"
+        hx-target="#books-table-body"
+        hx-trigger="input changed delay:200ms from:#book-search, change from:#book-disposition"
+        onsubmit="return false;">
+    <input id="book-search" type="text" name="q" value="{{.Search}}" placeholder="Filter library author, title, series, narrator, ASIN… (/)" style="width: 340px;">
+    <select id="book-disposition" name="disposition">
+      <option value="">All library</option>
+      <option value="shelved" {{if eq .Disposition "shelved"}}selected{{end}}>shelved</option>
+      <option value="missing" {{if eq .Disposition "missing"}}selected{{end}}>missing</option>
+    </select>
+  </form>
+  <div class="toolbar-group">
+    {{if gt .TotalTabCount .ShownCount}}
+      <span class="muted">Showing {{.ShownCount}} of {{.TotalTabCount}} — search to narrow</span>
+    {{end}}
+    <button class="btn"
+            hx-post="/ui/actions/library-sync"
+            hx-target="#toast-area"
+            hx-swap="innerHTML"
+            title="On-demand scan of library_dir using .forge_id sidecars (does not rewrite audio files)">
+      Import / Sync Library
+    </button>
+    <span class="muted"><span class="kbd">/</span> search · <span class="kbd">j</span>/<span class="kbd">k</span> select</span>
+  </div>
+</div>
+
+<div class="table-wrap"
+     hx-get="/ui/books/table"
+     hx-include="#book-search,#book-disposition"
+     hx-trigger="sse:book.updated, sse:proposal.created, sse:proposal.resolved, sse:operation.reverted, forgeBookSaved from:body"
+     hx-target="#books-table-body">
+  <table class="dense">
+    <thead>
+      <tr>
+        <th class="col-id">FORGE_ID</th>
+        <th class="col-status">Status</th>
+        <th class="col-author">Author</th>
+        <th class="col-title">Title</th>
+        <th class="col-series">Series</th>
+        <th class="col-fmt">Fmt</th>
+        <th class="col-dur">Duration</th>
+        <th class="col-asin">ASIN</th>
+        <th class="col-actions-wide">Actions</th>
+      </tr>
+    </thead>
+    <tbody id="books-table-body">
+      {{template "books_rows" .Books}}
+    </tbody>
+  </table>
+</div>
+{{end}}

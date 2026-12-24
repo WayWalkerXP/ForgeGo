@@ -1,0 +1,73 @@
+{{define "proposal_detail"}}
+<div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; gap: 10px;">
+  <div>
+    <h2 style="font-size: 14px; color: var(--fg0);">{{.BookTitle}}</h2>
+    <div class="muted" style="font-size: 11px;">
+      Proposal #{{.ID}} · FORGE_ID <span title="{{.ForgeID}}">{{.ShortForgeID}}</span> · {{.Provider}}/{{.Model}} · {{.PromptVersion}}
+    </div>
+  </div>
+  <div style="display: flex; align-items: center; gap: 8px;">
+    <span class="badge badge-{{.Status}}">{{.Status}}</span>
+    <span class="{{.ConfidenceClass}}" style="font-size: 14px;">{{printf "%.0f%%" .ConfidencePct}}</span>
+  </div>
+</div>
+
+{{if .Reasoning}}
+<div class="notice" style="margin-bottom: 10px;">
+  <strong style="color: var(--yellow);">Reasoning:</strong> {{.Reasoning}}
+</div>
+{{end}}
+
+<form id="proposal-edit-form"
+      hx-post="/ui/proposals/{{.ID}}/approve"
+      hx-target="#proposal-detail"
+      hx-swap="innerHTML">
+  <table class="diff-table">
+    <thead>
+      <tr>
+        <th style="width: 120px;">Field</th>
+        <th style="width: 38%;">Current Value</th>
+        <th>Proposed Value (editable)</th>
+      </tr>
+    </thead>
+    <tbody>
+      {{range .Fields}}
+      <tr class="{{if .Changed}}diff-changed{{end}}">
+        <td><strong>{{.Label}}</strong></td>
+        <td class="{{if .Changed}}diff-old{{else}}muted{{end}}">{{if .Current}}{{.Current}}{{else}}<em>(empty)</em>{{end}}</td>
+        <td>
+          <input type="text"
+                 name="{{.Key}}"
+                 value="{{.Proposed}}"
+                 class="{{if .Changed}}diff-new{{end}}"
+                 style="width: 100%;">
+        </td>
+      </tr>
+      {{end}}
+    </tbody>
+  </table>
+
+  <div style="margin-top: 12px; display: flex; align-items: center; justify-content: space-between; gap: 8px;">
+    <div style="display: flex; gap: 8px;">
+      {{if eq .Status "pending"}}
+        <button id="btn-approve-proposal" type="submit" class="btn btn-ok">Approve &amp; Apply (a)</button>
+        <button id="btn-reject-proposal"
+                type="button"
+                class="btn btn-danger"
+                hx-post="/ui/proposals/{{.ID}}/reject"
+                hx-target="#proposal-detail"
+                hx-swap="innerHTML">Reject (r)</button>
+      {{end}}
+      {{if and .CanRevert (gt .OperationID 0)}}
+        <button id="btn-revert-proposal"
+                type="button"
+                class="btn btn-warn"
+                hx-post="/ui/proposals/{{.ID}}/revert?op_id={{.OperationID}}"
+                hx-target="#proposal-detail"
+                hx-swap="innerHTML">Revert Applied Change (u)</button>
+      {{end}}
+    </div>
+    <span class="muted">All applied changes log before/after snapshots for rollback.</span>
+  </div>
+</form>
+{{end}}

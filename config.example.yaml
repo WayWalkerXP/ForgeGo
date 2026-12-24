@@ -1,0 +1,83 @@
+# Example configuration for forge (YAML or TOML supported).
+# Copy to ~/.config/forge/config.yaml and adjust paths for your system.
+# Every setting can also be overridden via FORGE_* environment variables
+# (e.g. FORGE_AI_AUTO_APPLY_THRESHOLD=0.95, FORGE_SERVER_PORT=8484).
+
+log_level: info
+
+paths:
+  incoming_dir: ~/audiobooks/incoming
+  output_dir: ~/audiobooks/converted
+  archive_dir: ~/audiobooks/originals
+  # Optional: leave empty if not shelving into a library yet.
+  # forge never creates library_dir automatically.
+  library_dir: ~/audiobooks/library
+  duplicates_dir: ""
+  state_dir: ~/.local/share/forge
+  # Defaults to <state_dir>/forge.sqlite3 when empty.
+  db_path: ""
+  log_file: ""
+
+naming:
+  shelf_template: "<author>/<series>/<series_part> - <album>"
+  filename_template: "<album> (<year>) [<asin>]"
+
+encoding:
+  max_bitrate_kbps: 64
+  preferred_codec: libfdk_aac
+  fallback_codec: aac
+
+safety:
+  safe_tag_writes: true
+  settle_seconds: 5
+  min_age_seconds: 120
+
+artwork:
+  extract_covers: false
+  cover_dir: ""
+
+concurrency:
+  ffmpeg_workers: 2
+  io_workers: 4
+  ai_workers: 2
+
+server:
+  host: 127.0.0.1
+  port: 8484
+
+database:
+  busy_timeout: 5s
+
+audible:
+  enabled: true
+  # Default marketplace: us, uk, au, or ca.
+  region: us
+  cache_ttl: 720h
+  request_timeout: 15s
+
+ai:
+  enabled: false
+  # Active provider: "local" (OpenAI-compatible) or "gemini".
+  active_provider: local
+  # Optional secondary provider when active_provider fails: "" | "local" | "gemini".
+  fallback_provider: ""
+  # Proposals with confidence >= threshold auto-apply during unattended runs.
+  auto_apply_threshold: 0.90
+  request_timeout: 60s
+  max_retries: 1
+  local:
+    base_url: http://127.0.0.1:11434/v1
+    model: qwen2.5:14b
+    # Prefer FORGE_AI_LOCAL_API_KEY env var over committing keys.
+    api_key: ""
+  gemini:
+    base_url: https://generativelanguage.googleapis.com
+    model: gemini-2.5-flash
+    # Prefer GEMINI_API_KEY or FORGE_AI_GEMINI_API_KEY env var.
+    api_key: ""
+
+audiobookshelf:
+  # Prefer AUDIOBOOKSHELF_URL / AUDIOBOOKSHELF_API_KEY env vars.
+  url: ""
+  api_key: ""
+  library_id: ""

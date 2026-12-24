@@ -1,0 +1,51 @@
+{{define "incoming_view"}}
+<div class="toolbar">
+  <form class="toolbar-group"
+        hx-get="/ui/incoming/table"
+        hx-target="#incoming-table-body"
+        hx-trigger="input changed delay:200ms from:#book-search, change from:#incoming-status"
+        onsubmit="return false;">
+    <input id="book-search" type="text" name="q" value="{{.Search}}" placeholder="Filter incoming author, title, series, filename… (/)" style="width: 320px;">
+    <select id="incoming-status" name="status">
+      <option value="">All incoming</option>
+      <option value="ready" {{if eq .StatusFilter "ready"}}selected{{end}}>ready</option>
+      <option value="needs_metadata" {{if eq .StatusFilter "needs_metadata"}}selected{{end}}>needs metadata</option>
+      <option value="runtime_mismatch" {{if eq .StatusFilter "runtime_mismatch"}}selected{{end}}>runtime mismatch</option>
+      <option value="pending_review" {{if eq .StatusFilter "pending_review"}}selected{{end}}>pending review</option>
+      <option value="unmatched" {{if eq .StatusFilter "unmatched"}}selected{{end}}>unmatched</option>
+      <option value="quarantined" {{if eq .StatusFilter "quarantined"}}selected{{end}}>quarantined</option>
+    </select>
+  </form>
+  <div class="toolbar-group muted">
+    <span>Only <strong>ready</strong> books with Author &amp; Title are processed by <strong>Run Ready</strong>.</span>
+    <span><span class="kbd">/</span> search</span>
+    <span><span class="kbd">j</span>/<span class="kbd">k</span> select</span>
+  </div>
+</div>
+
+<div class="table-wrap"
+     hx-get="/ui/incoming/table"
+     hx-include="#book-search,#incoming-status"
+     hx-trigger="sse:book.updated, sse:proposal.created, sse:proposal.resolved, sse:operation.reverted, forgeBookSaved from:body"
+     hx-target="#incoming-table-body">
+  <table class="dense">
+    <thead>
+      <tr>
+        <th class="col-ready" title="Include in next pipeline run">Run</th>
+        <th class="col-id">FORGE_ID</th>
+        <th class="col-status">Status</th>
+        <th class="col-author">Author</th>
+        <th class="col-title">Title</th>
+        <th class="col-series">Series</th>
+        <th class="col-fmt">Fmt</th>
+        <th class="col-dur">Duration</th>
+        <th class="col-asin">ASIN</th>
+        <th class="col-actions-wide">Actions</th>
+      </tr>
+    </thead>
+    <tbody id="incoming-table-body">
+      {{template "incoming_rows" .Books}}
+    </tbody>
+  </table>
+</div>
+{{end}}

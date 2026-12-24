@@ -1,0 +1,68 @@
+{{define "layout"}}<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>forge — {{.Title}}</title>
+  <link rel="stylesheet" href="/static/style.css">
+  <script src="/static/htmx.min.js" defer></script>
+  <script src="/static/sse.js" defer></script>
+  <script src="/static/app.js" defer></script>
+</head>
+<body hx-ext="sse" sse-connect="/api/events">
+  <header class="topbar">
+    <div class="topbar-left">
+      <a class="brand" href="/">FORGE</a>
+      <span class="muted" style="font-size:10px;margin-right:6px;" title="{{.VersionFull}}">v{{.VersionShort}}</span>
+      <nav class="nav-tabs">
+        <a class="nav-tab {{if eq .ActiveTab "incoming"}}active{{end}}" href="/">
+          Incoming <span class="pill">{{.Counts.IncomingBooks}}</span>
+        </a>
+        <a class="nav-tab {{if eq .ActiveTab "library"}}active{{end}}" href="/library">
+          Library <span class="pill">{{.Counts.LibraryBooks}}</span>
+        </a>
+        <a class="nav-tab {{if eq .ActiveTab "review"}}active{{end}}" href="/review">
+          Review Inbox
+          {{if gt .Counts.PendingProposals 0}}
+            <span class="pill pill-warn">{{.Counts.PendingProposals}}</span>
+          {{else}}
+            <span class="pill">0</span>
+          {{end}}
+        </a>
+        <a class="nav-tab {{if eq .ActiveTab "jobs"}}active{{end}}" href="/jobs">
+          Jobs &amp; History
+          {{if gt .Counts.ActiveJobs 0}}
+            <span class="pill pill-ok">{{.Counts.ActiveJobs}}</span>
+          {{end}}
+        </a>
+        <a class="nav-tab {{if eq .ActiveTab "settings"}}active{{end}}" href="/settings">
+          Settings
+        </a>
+      </nav>
+    </div>
+    <div class="topbar-right">
+      <button class="btn" hx-post="/ui/actions/scan" hx-target="#toast-area" hx-swap="innerHTML">Scan Incoming</button>
+      <button class="btn btn-primary" hx-post="/ui/actions/run" hx-target="#toast-area" hx-swap="innerHTML">Run Ready</button>
+      <button class="btn" type="button" onclick="forgeToggleTheme()" title="Toggle Gruvbox Dark/Light">Theme</button>
+      <span class="sse-dot" title="Live SSE connected"></span>
+    </div>
+  </header>
+
+  <main class="workspace">
+    {{if eq .ActiveTab "incoming"}}
+      {{template "incoming_view" .}}
+    {{else if eq .ActiveTab "library"}}
+      {{template "library_view" .}}
+    {{else if eq .ActiveTab "review"}}
+      {{template "review_view" .}}
+    {{else if eq .ActiveTab "jobs"}}
+      {{template "jobs_view" .}}
+    {{else if eq .ActiveTab "settings"}}
+      {{template "settings_view" .}}
+    {{end}}
+  </main>
+
+  <div id="modal-root"></div>
+  <div id="toast-area"></div>
+</body>
+</html>{{end}}

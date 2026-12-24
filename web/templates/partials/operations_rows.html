@@ -1,0 +1,33 @@
+{{define "operations_rows"}}
+{{if not .}}
+<tr>
+  <td colspan="8" class="empty-state">No operations recorded yet.</td>
+</tr>
+{{else}}
+{{range .}}
+<tr data-row="op-{{.ID}}">
+  <td class="muted">#{{.ID}}</td>
+  <td class="muted">{{.CreatedDisplay}}</td>
+  <td class="muted" title="{{.ForgeID}}">{{.ShortForgeID}}</td>
+  <td>{{.Operation}}</td>
+  <td>{{.Source}}</td>
+  <td class="muted">{{.ModelDisplay}}</td>
+  <td>
+    {{if .Reverted}}
+      <span class="badge badge-reverted">reverted</span>
+    {{else}}
+      <span class="badge badge-done">active</span>
+    {{end}}
+  </td>
+  <td style="text-align: right;">
+    {{if and (not .Reverted) (ne .Operation "revert")}}
+      <button class="btn btn-xs btn-warn"
+              hx-post="/ui/operations/{{.ID}}/revert"
+              hx-target="#operations-table-body"
+              hx-swap="innerHTML">Revert</button>
+    {{end}}
+  </td>
+</tr>
+{{end}}
+{{end}}
+{{end}}

@@ -1,0 +1,64 @@
+{{define "audible_results"}}
+{{if .ErrorMsg}}
+  <div class="notice notice-err" style="margin-top: 10px;">{{.ErrorMsg}}</div>
+{{else if not .Candidates}}
+  <div class="notice" style="margin-top: 10px;">
+    No Audible matches found ({{.QueryMode}} in region <strong>{{.Region}}</strong>). Try adjusting Title/Author or clearing ASIN.
+  </div>
+{{else}}
+  <div class="muted" style="margin: 10px 0 6px; font-size: 11px;">
+    Found {{len .Candidates}} match(es) via <strong>{{.QueryMode}}</strong> ({{.Region}}), ordered highest → lowest confidence · Local runtime: <strong>{{.LocalRuntime}}</strong>
+  </div>
+  <div class="audible-list">
+    {{range .Candidates}}
+    <div class="audible-card">
+      <div class="audible-card-cover">
+        {{if .Product.CoverURL}}
+          <img src="{{.Product.CoverURL}}" alt="Audible cover">
+        {{else}}
+          <div class="cover-placeholder" style="height:72px;font-size:10px;">No Cover</div>
+        {{end}}
+      </div>
+      <div class="audible-card-info">
+        <div style="display:flex;align-items:baseline;justify-content:space-between;gap:8px;">
+          <strong style="color:var(--fg0);">{{if .Product.Title}}{{.Product.Title}}{{else}}<em>(blank title)</em>{{end}}</strong>
+          <span class="{{.ConfidenceClass}}" style="white-space:nowrap;">{{printf "%.0f%%" .ConfidencePct}}</span>
+        </div>
+        {{if .Product.Subtitle}}
+          <div class="muted" style="font-size:11px;">{{.Product.Subtitle}}</div>
+        {{end}}
+        <div style="font-size:11px;margin-top:2px;">
+          <span>Author: <strong>{{if .Product.Author}}{{.Product.Author}}{{else}}<span style="color:var(--red);">(blank)</span>{{end}}</strong></span>
+          {{if .Product.Narrator}} · <span>Narrator: {{.Product.Narrator}}</span>{{end}}
+          {{if .SeriesDisplay}} · <span style="color:var(--aqua);">{{.SeriesDisplay}}</span>{{end}}
+        </div>
+        <div class="muted" style="font-size:11px;margin-top:2px;">
+          ASIN: <span style="color:var(--purple);">{{.Product.ASIN}}</span>
+          {{if .YearStr}} · {{.YearStr}}{{end}}
+          · Audible runtime: <strong>{{.RuntimeDisplay}}</strong> (local: {{.LocalRuntime}})
+        </div>
+        {{if .RuntimeWarning}}
+          <div style="color:var(--yellow);font-size:11px;margin-top:3px;">⚠ {{.RuntimeWarning}}</div>
+        {{end}}
+        {{if .MissingCoreMeta}}
+          <div style="color:var(--red);font-size:11px;margin-top:3px;">⚠ Audible returned blank Author or Title — verify before marking ready</div>
+        {{end}}
+      </div>
+      <div class="audible-card-action">
+        <form hx-post="/ui/books/{{$.ForgeID}}/audible/compare"
+              hx-target="#modal-body"
+              hx-swap="innerHTML">
+          <input type="hidden" name="tab" value="{{$.Tab}}">
+          <input type="hidden" name="search_title" value="{{$.SearchTitle}}">
+          <input type="hidden" name="search_author" value="{{$.SearchAuthor}}">
+          <input type="hidden" name="search_asin" value="{{$.SearchASIN}}">
+          <input type="hidden" name="search_region" value="{{$.Region}}">
+          <input type="hidden" name="candidate_json" value="{{.ProductJSON}}">
+          <button type="submit" class="btn btn-primary btn-xs">Select &amp; Compare</button>
+        </form>
+      </div>
+    </div>
+    {{end}}
+  </div>
+{{end}}
+{{end}}

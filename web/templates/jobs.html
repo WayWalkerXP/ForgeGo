@@ -1,0 +1,61 @@
+{{define "jobs_view"}}
+<div class="stack-pane">
+  <section class="section-panel">
+    <div class="section-header">
+      <span>LIVE JOB QUEUE</span>
+      <span class="muted">Streaming via SSE</span>
+    </div>
+    <div class="table-wrap"
+         hx-get="/ui/jobs/table"
+         hx-trigger="sse:job.queued, sse:job.started, sse:job.progress, sse:job.completed, sse:job.failed, sse:job.cancelled"
+         hx-target="#jobs-table-body">
+      <table class="dense">
+        <thead>
+          <tr>
+            <th style="width: 64px;">ID</th>
+            <th style="width: 96px;">Type</th>
+            <th style="width: 100px;">Status</th>
+            <th style="width: 92px;">Book</th>
+            <th style="width: 185px;">Progress</th>
+            <th>Error</th>
+            <th style="width: 145px;">Started</th>
+            <th style="width: 80px; text-align: right;">Action</th>
+          </tr>
+        </thead>
+        <tbody id="jobs-table-body">
+          {{template "jobs_rows" .Jobs}}
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="section-panel">
+    <div class="section-header">
+      <span>OPERATIONS HISTORY &amp; ROLLBACK LOG</span>
+      <span class="muted">Every mutation carries before/after snapshots</span>
+    </div>
+    <div class="table-wrap"
+         hx-get="/ui/operations/table"
+         hx-trigger="sse:operation.recorded, sse:operation.reverted, sse:proposal.resolved"
+         hx-target="#operations-table-body">
+      <table class="dense">
+        <thead>
+          <tr>
+            <th style="width: 64px;">Op ID</th>
+            <th style="width: 145px;">Time (UTC)</th>
+            <th style="width: 92px;">FORGE_ID</th>
+            <th style="width: 96px;">Operation</th>
+            <th style="width: 78px;">Source</th>
+            <th style="width: 170px;">Model / Conf</th>
+            <th>State</th>
+            <th style="width: 96px; text-align: right;">Rollback</th>
+          </tr>
+        </thead>
+        <tbody id="operations-table-body">
+          {{template "operations_rows" .Operations}}
+        </tbody>
+      </table>
+    </div>
+  </section>
+</div>
+{{end}}

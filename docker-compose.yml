@@ -1,0 +1,36 @@
+services:
+  forge:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: forge:latest
+    container_name: forge
+    restart: unless-stopped
+    ports:
+      - "8484:8484"
+    environment:
+      TZ: ${TZ:-UTC}
+      FORGE_LOG_LEVEL: ${FORGE_LOG_LEVEL:-info}
+      FORGE_PATHS_INCOMING_DIR: /data/incoming
+      FORGE_PATHS_OUTPUT_DIR: /data/output
+      FORGE_PATHS_ARCHIVE_DIR: /data/archive
+      FORGE_PATHS_LIBRARY_DIR: /data/library
+      FORGE_PATHS_STATE_DIR: /data/state
+      FORGE_AI_ENABLED: ${FORGE_AI_ENABLED:-false}
+      FORGE_AI_ACTIVE_PROVIDER: ${FORGE_AI_ACTIVE_PROVIDER:-local}
+      FORGE_AI_AUTO_APPLY_THRESHOLD: ${FORGE_AI_AUTO_APPLY_THRESHOLD:-0.90}
+      FORGE_AI_LOCAL_BASE_URL: ${FORGE_AI_LOCAL_BASE_URL:-}
+      FORGE_AI_LOCAL_MODEL: ${FORGE_AI_LOCAL_MODEL:-}
+      FORGE_AI_LOCAL_API_KEY: ${FORGE_AI_LOCAL_API_KEY:-}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+    volumes:
+      # Mount your audiobook pipeline directories and persistent SQLite state.
+      # Keep forge-keys separate from state backups so ciphertext and key stay split.
+      - ${FORGE_HOST_INCOMING:-./data/incoming}:/data/incoming
+      - ${FORGE_HOST_OUTPUT:-./data/output}:/data/output
+      - ${FORGE_HOST_ARCHIVE:-./data/archive}:/data/archive
+      - ${FORGE_HOST_LIBRARY:-./data/library}:/data/library
+      - ${FORGE_HOST_STATE:-./data/state}:/data/state
+      - ${FORGE_HOST_KEYS:-./data/forge-keys}:/data/forge-keys
+      # Optional: mount a custom YAML/TOML config file:
+      # - ./config.yaml:/config/config.yaml:ro

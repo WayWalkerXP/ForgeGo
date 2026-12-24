@@ -1,0 +1,148 @@
+package pipeline
+
+import (
+	"io/fs"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+)
+
+var (
+	supportedAudioExts = map[string]struct{}{
+		".m4b":  {},
+		".m4a":  {},
+		".mp3":  {},
+		".flac": {},
+		".ogg":  {},
+		".oga":  {},
+		".opus": {},
+	}
+
+	inProgressStemRe = regexp.MustCompile(`(?i)\.(tmp|part|partial|forge-tmp)$`)
+)
+
+// Candidate represents one discovered audiobook (either a single audio file
+// or a directory containing one or more sorted audio tracks).
+type Candidate struct {
+	Path     string
+	IsFolder bool
+	Files    []string
+}
+
+// ScanResult holds all discovered candidates, pending archives, and non-fatal issues.
+type ScanResult struct {
+	Candidates        []Candidate
+	Archives          []string
+	SkippedInProgress []string
+	Errors            []string
+}
+
+// IsAudioFile reports whether path has a supported audiobook extension.
+func IsAudioFile(path string) bool {
+	_, ok := supportedAudioExts[strings.ToLower(filepath.Ext(path))]
+	return ok
+}
+
+// IsInProgress reports whether path looks like a hidden or in-flight temporary file.
+func IsInProgress(path string) bool {
+	base := filepath.Base(path)
+	if strings.HasPrefix(base, ".") {
+		return true
+	}
+	ext := filepath.Ext(base)
+	stem := strings.TrimSuffix(base, ext)
+	return inProgressStemRe.MatchString(stem)
+}
+
+// Scan walks root to discover audio candidates and archive files without mutating disk.
+func Scan(root string) (ScanResult, error) {
+	absRoot, err := filepath.Abs(root)
+	if err != nil {
+		return ScanResult{}, err
+	}
+	info, err := os.Stat(absRoot)
+	if err != nil {
+		return ScanResult{}, err
+	}
+	if !info.IsDir() {
+		return ScanResult{}, &os.PathError{Op: "scan", Path: absRoot, Err: fs.ErrInvalid}
+	}
+
+	var result ScanResult
+	folderFiles := make(map[string][]string)
+
+	err = filepath.WalkDir(absRoot, func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			result.Errors = append(result.Errors, walkErr.Error())
+			return nil
+		}
+		if path == absRoot {
+			return nil
+		}
+
+		name := d.Name()
+		if d.IsDir() {
+			// Ignore hidden dirs and default duplicates folder.
+			if strings.HasPrefix(name, ".") || strings.EqualFold(name, "duplicates") {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+
+		if IsInProgress(path) {
+			result.SkippedInProgress = append(result.SkippedInProgress, path)
+			return nil
+		}
+
+		if IsArchive(path) {
+			result.Archives = append(result.Archives, path)
+			return nil
+		}
+
+		if !IsAudioFile(path) {
+			return nil
+		}
+
+		dir := filepath.Dir(path)
+		if dir == absRoot {
+			// Single audio file sitting directly in incoming root is its own book.
+			result.Candidates = append(result.Candidates, Candidate{
+				Path:     path,
+				IsFolder: false,
+				Files:    []string{path},
+			})
+		} else {
+			folderFiles[dir] = append(folderFiles[dir], path)
+		}
+		return nil
+	})
+	if err != nil {
+		return result, err
+	}
+
+	dirs := make([]string, 0, len(folderFiles))
+	for dir := range folderFiles {
+		dirs = append(dirs, dir)
+	}
+	sort.Strings(dirs)
+
+	for _, dir := range dirs {
+		files := folderFiles[dir]
+		sort.Strings(files)
+		result.Candidates = append(result.Candidates, Candidate{
+			Path:     dir,
+			IsFolder: true,
+			Files:    files,
+		})
+	}
+
+	sort.Slice(result.Candidates, func(i, j int) bool {
+		return result.Candidates[i].Path < result.Candidates[j].Path
+	})
+	sort.Strings(result.Archives)
+	sort.Strings(result.SkippedInProgress)
+
+	return result, nil
+}
