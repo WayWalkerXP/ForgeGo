@@ -20,7 +20,7 @@ import (
 func ReadForgeID(ctx context.Context, path string) (string, error) {
 	switch containerKind(path) {
 	case "mp4":
-		return readMP4ForgeID(path)
+		return readMP4ForgeID(ctx, path)
 	case "mp3":
 		return readMP3ForgeID(path)
 	case "flac":
@@ -51,7 +51,7 @@ func WriteForgeID(ctx context.Context, path string, forgeID string, safe bool) e
 			safe,
 			func(target string) error { return writeMP4ForgeID(target, canonical) },
 			func(target string) error {
-				got, err := readMP4ForgeID(target)
+				got, err := readMP4ForgeID(ctx, target)
 				if err != nil {
 					return err
 				}
@@ -138,30 +138,36 @@ func containerKind(path string) string {
 	}
 }
 
-func readMP4ForgeID(path string) (string, error) {
+func readMP4ForgeID(ctx context.Context, path string) (string, error) {
 	f, err := mp4tag.Open(path)
-	if err != nil {
-		return "", fmt.Errorf("opening MP4 %q: %w", path, err)
-	}
-	defer f.Close()
-	f.UpperCustom(true)
+	if err == nil {
+		defer f.Close()
+		f.UpperCustom(true)
 
-	tags, err := f.Read()
-	if err != nil {
-		return "", fmt.Errorf("reading MP4 tags %q: %w", path, err)
-	}
-	if tags == nil {
-		return "", nil
-	}
-	if val, ok := tags.Custom[ForgeIDTagName]; ok {
-		return strings.TrimSpace(val), nil
-	}
-	for k, v := range tags.Custom {
-		if strings.EqualFold(k, ForgeIDTagName) {
-			return strings.TrimSpace(v), nil
+		tags, readErr := f.Read()
+		if readErr == nil {
+			if tags == nil {
+				return "", nil
+			}
+			if val, ok := tags.Custom[ForgeIDTagName]; ok {
+				return strings.TrimSpace(val), nil
+			}
+			for k, v := range tags.Custom {
+				if strings.EqualFold(k, ForgeIDTagName) {
+					return strings.TrimSpace(v), nil
+				}
+			}
+			return "", nil
 		}
+		err = fmt.Errorf("reading MP4 tags %q: %w", path, readErr)
+	} else {
+		err = fmt.Errorf("opening MP4 %q: %w", path, err)
 	}
-	return "", nil
+	// Fallback to ffprobe for co64 / non-standard MP4 files where go-mp4tag fails.
+	if id, ffErr := readOGGForgeID(ctx, path); ffErr == nil {
+		return id, nil
+	}
+	return "", err
 }
 
 func writeMP4ForgeID(path, forgeID string) error {

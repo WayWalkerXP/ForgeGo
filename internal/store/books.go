@@ -13,7 +13,7 @@ const bookColumns = `
 	forge_id, fingerprint, relative_path, disposition,
 	author, title, subtitle, series, series_index, narrator,
 	year, genre, publisher, language, comment,
-	duration_sec, format, audible_asin,
+	duration_sec, bitrate_kbps, channels, format, audible_asin,
 	include_in_run, tag_stamped, file_size, file_mtime,
 	match_confidence, runtime_warning, cover_url, use_audible_cover,
 	created_at, updated_at`
@@ -44,7 +44,7 @@ func (s *Store) CreateBook(ctx context.Context, b Book) (Book, error) {
 	_, err := s.writeDB.ExecContext(
 		ctx,
 		`INSERT INTO books (`+bookColumns+`)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		b.ForgeID,
 		b.Fingerprint,
 		b.RelativePath,
@@ -61,6 +61,8 @@ func (s *Store) CreateBook(ctx context.Context, b Book) (Book, error) {
 		b.Language,
 		b.Comment,
 		b.DurationSec,
+		b.BitrateKbps,
+		b.Channels,
 		b.Format,
 		b.AudibleASIN,
 		boolToInt(b.IncludeInRun),
@@ -183,40 +185,35 @@ func (s *Store) PendingProposalBookIDs(ctx context.Context) (map[string]int64, e
 	return out, nil
 }
 
+// CountBooks returns the exact number of books matching filter (ignoring Limit/Offset).
+func (s *Store) CountBooks(ctx context.Context, filter BookFilter) (int, error) {
+	where, args, err := buildBookFilterWhere(filter)
+	if err != nil {
+		return 0, err
+	}
+	query := "SELECT COUNT(*) FROM books"
+	if len(where) > 0 {
+		query += " WHERE " + strings.Join(where, " AND ")
+	}
+	var count int
+	if err := s.readDB.QueryRowContext(ctx, query, args...).Scan(&count); err != nil {
+		return 0, fmt.Errorf("counting books: %w", err)
+	}
+	return count, nil
+}
+
 // ListBooks returns books matching the optional filter criteria, ordered by updated_at descending.
 func (s *Store) ListBooks(ctx context.Context, filter BookFilter) ([]Book, error) {
-	var where []string
-	var args []any
-
-	if filter.Disposition != "" {
-		if !filter.Disposition.Valid() {
-			return nil, fmt.Errorf("%w: unknown disposition %q", ErrInvalidInput, filter.Disposition)
-		}
-		where = append(where, "disposition = ?")
-		args = append(args, string(filter.Disposition))
-	} else if len(filter.Dispositions) > 0 {
-		placeholders := make([]string, 0, len(filter.Dispositions))
-		for _, d := range filter.Dispositions {
-			if !d.Valid() {
-				return nil, fmt.Errorf("%w: unknown disposition %q", ErrInvalidInput, d)
-			}
-			placeholders = append(placeholders, "?")
-			args = append(args, string(d))
-		}
-		where = append(where, "disposition IN ("+strings.Join(placeholders, ",")+")")
-	}
-
-	if q := strings.TrimSpace(filter.Search); q != "" {
-		pattern := "%" + q + "%"
-		where = append(where, "(author LIKE ? OR title LIKE ? OR series LIKE ? OR narrator LIKE ? OR audible_asin LIKE ? OR relative_path LIKE ?)")
-		args = append(args, pattern, pattern, pattern, pattern, pattern, pattern)
+	where, args, err := buildBookFilterWhere(filter)
+	if err != nil {
+		return nil, err
 	}
 
 	query := "SELECT " + bookColumns + " FROM books"
 	if len(where) > 0 {
 		query += " WHERE " + strings.Join(where, " AND ")
 	}
-	query += " ORDER BY updated_at DESC, forge_id DESC"
+	query += " ORDER BY " + buildBookOrderBy(filter.SortBy, filter.SortDir)
 
 	if filter.Limit > 0 {
 		query += " LIMIT ?"
@@ -239,6 +236,70 @@ func (s *Store) ListBooks(ctx context.Context, filter BookFilter) ([]Book, error
 	return scanBooks(rows)
 }
 
+func buildBookOrderBy(sortBy, sortDir string) string {
+	dir := "ASC"
+	if strings.EqualFold(strings.TrimSpace(sortDir), "desc") {
+		dir = "DESC"
+	}
+
+	switch strings.ToLower(strings.TrimSpace(sortBy)) {
+	case "run", "ready":
+		return fmt.Sprintf("include_in_run %s, LOWER(title) ASC, forge_id ASC", dir)
+	case "id", "forge_id":
+		// ShortID displays the last 8 chars of UUIDv7; sort by the same tail for intuitive visual ordering.
+		return fmt.Sprintf("SUBSTR(forge_id, -8) %s, forge_id %s", dir, dir)
+	case "status", "disposition":
+		return fmt.Sprintf("disposition %s, LOWER(title) ASC, forge_id ASC", dir)
+	case "author":
+		return fmt.Sprintf("CASE WHEN TRIM(author) = '' THEN 1 ELSE 0 END ASC, LOWER(author) %s, LOWER(series) ASC, CAST(series_index AS REAL) ASC, LOWER(title) ASC, forge_id ASC", dir)
+	case "title":
+		return fmt.Sprintf("CASE WHEN TRIM(title) = '' THEN 1 ELSE 0 END ASC, LOWER(title) %s, LOWER(author) ASC, forge_id ASC", dir)
+	case "series":
+		return fmt.Sprintf("CASE WHEN TRIM(series) = '' THEN 1 ELSE 0 END ASC, LOWER(series) %s, CAST(series_index AS REAL) %s, series_index %s, LOWER(title) ASC, forge_id ASC", dir, dir, dir)
+	case "fmt", "format":
+		return fmt.Sprintf("LOWER(format) %s, LOWER(title) ASC, forge_id ASC", dir)
+	case "audio", "bitrate":
+		return fmt.Sprintf("bitrate_kbps %s, channels %s, LOWER(title) ASC, forge_id ASC", dir, dir)
+	case "duration":
+		return fmt.Sprintf("duration_sec %s, LOWER(title) ASC, forge_id ASC", dir)
+	case "asin":
+		return fmt.Sprintf("CASE WHEN TRIM(audible_asin) = '' THEN 1 ELSE 0 END ASC, LOWER(audible_asin) %s, LOWER(title) ASC, forge_id ASC", dir)
+	default:
+		return "updated_at DESC, forge_id DESC"
+	}
+}
+
+func buildBookFilterWhere(filter BookFilter) ([]string, []any, error) {
+	var where []string
+	var args []any
+
+	if filter.Disposition != "" {
+		if !filter.Disposition.Valid() {
+			return nil, nil, fmt.Errorf("%w: unknown disposition %q", ErrInvalidInput, filter.Disposition)
+		}
+		where = append(where, "disposition = ?")
+		args = append(args, string(filter.Disposition))
+	} else if len(filter.Dispositions) > 0 {
+		placeholders := make([]string, 0, len(filter.Dispositions))
+		for _, d := range filter.Dispositions {
+			if !d.Valid() {
+				return nil, nil, fmt.Errorf("%w: unknown disposition %q", ErrInvalidInput, d)
+			}
+			placeholders = append(placeholders, "?")
+			args = append(args, string(d))
+		}
+		where = append(where, "disposition IN ("+strings.Join(placeholders, ",")+")")
+	}
+
+	if q := strings.TrimSpace(filter.Search); q != "" {
+		pattern := "%" + q + "%"
+		where = append(where, "(author LIKE ? OR title LIKE ? OR series LIKE ? OR narrator LIKE ? OR audible_asin LIKE ? OR relative_path LIKE ?)")
+		args = append(args, pattern, pattern, pattern, pattern, pattern, pattern)
+	}
+
+	return where, args, nil
+}
+
 // UpdateBook updates mutable metadata and workflow fields for an existing book.
 func (s *Store) UpdateBook(ctx context.Context, b Book) (Book, error) {
 	if strings.TrimSpace(b.ForgeID) == "" {
@@ -258,7 +319,7 @@ func (s *Store) UpdateBook(ctx context.Context, b Book) (Book, error) {
 		SET fingerprint = ?, relative_path = ?, disposition = ?,
 		    author = ?, title = ?, subtitle = ?, series = ?, series_index = ?, narrator = ?,
 		    year = ?, genre = ?, publisher = ?, language = ?, comment = ?,
-		    duration_sec = ?, format = ?, audible_asin = ?,
+		    duration_sec = ?, bitrate_kbps = ?, channels = ?, format = ?, audible_asin = ?,
 		    include_in_run = ?, tag_stamped = ?, file_size = ?, file_mtime = ?,
 		    match_confidence = ?, runtime_warning = ?, cover_url = ?, use_audible_cover = ?,
 		    updated_at = ?
@@ -278,6 +339,8 @@ func (s *Store) UpdateBook(ctx context.Context, b Book) (Book, error) {
 		b.Language,
 		b.Comment,
 		b.DurationSec,
+		b.BitrateKbps,
+		b.Channels,
 		b.Format,
 		b.AudibleASIN,
 		boolToInt(b.IncludeInRun),
@@ -402,6 +465,8 @@ func scanBook(row rowScanner) (Book, error) {
 		&b.Language,
 		&b.Comment,
 		&b.DurationSec,
+		&b.BitrateKbps,
+		&b.Channels,
 		&b.Format,
 		&b.AudibleASIN,
 		&includeInRun,

@@ -93,8 +93,9 @@ func NewModel(ctx context.Context, client *api.Client) Model {
 		{Title: "STATUS", Width: 14},
 		{Title: "AUTHOR", Width: 19},
 		{Title: "TITLE", Width: 26},
-		{Title: "SERIES", Width: 18},
+		{Title: "SERIES", Width: 12},
 		{Title: "FMT", Width: 5},
+		{Title: "BR/CH", Width: 6},
 		{Title: "DUR", Width: 7},
 	}
 	inTable := table.New(
@@ -109,8 +110,9 @@ func NewModel(ctx context.Context, client *api.Client) Model {
 		{Title: "STATUS", Width: 14},
 		{Title: "AUTHOR", Width: 20},
 		{Title: "TITLE", Width: 28},
-		{Title: "SERIES", Width: 20},
+		{Title: "SERIES", Width: 14},
 		{Title: "FMT", Width: 5},
+		{Title: "BR/CH", Width: 6},
 		{Title: "DUR", Width: 7},
 	}
 	t := table.New(
@@ -418,6 +420,7 @@ func (m *Model) rebuildBookRows() {
 				b.Title,
 				series,
 				strings.ToUpper(b.Format),
+				formatAudioStream(b.BitrateKbps, b.Channels),
 				formatDuration(b.DurationSec),
 			})
 		} else if b.Disposition != store.DispositionTrashed {
@@ -442,6 +445,7 @@ func (m *Model) rebuildBookRows() {
 				b.Title,
 				series,
 				strings.ToUpper(b.Format),
+				formatAudioStream(b.BitrateKbps, b.Channels),
 				formatDuration(b.DurationSec),
 			})
 		}

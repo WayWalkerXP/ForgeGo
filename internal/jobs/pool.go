@@ -26,6 +26,25 @@ const (
 // ProgressReporter updates persisted job progress and emits an EventJobProgress.
 type ProgressReporter func(percent float64)
 
+// ItemProgress describes live progress for the individual book/item currently
+// being processed inside a batch job (resets 0 -> 100 per book).
+type ItemProgress struct {
+	BookIndex int     `json:"book_index"`
+	BookTotal int     `json:"book_total"`
+	ForgeID   string  `json:"forge_id,omitempty"`
+	BookTitle string  `json:"book_title,omitempty"`
+	Percent   float64 `json:"percent"`
+}
+
+type itemReporterKey struct{}
+
+// ReportItemProgress records live current-book progress for the job associated with ctx.
+func ReportItemProgress(ctx context.Context, item ItemProgress) {
+	if fn, ok := ctx.Value(itemReporterKey{}).(func(ItemProgress)); ok && fn != nil {
+		fn(item)
+	}
+}
+
 // TaskFunc executes the body of a managed job.
 type TaskFunc func(ctx context.Context, report ProgressReporter) error
 
@@ -56,10 +75,11 @@ type Runner struct {
 	baseCtx    context.Context
 	baseCancel context.CancelFunc
 
-	mu     sync.Mutex
-	closed bool
-	active map[int64]context.CancelFunc
-	wg     sync.WaitGroup
+	mu           sync.Mutex
+	closed       bool
+	active       map[int64]context.CancelFunc
+	itemProgress map[int64]ItemProgress
+	wg           sync.WaitGroup
 }
 
 // NewRunner constructs a bounded multi-semaphore job runner.
@@ -85,10 +105,19 @@ func NewRunner(cfg config.ConcurrencyConfig, st *store.Store, bus *EventBus, log
 			LaneIO:     make(chan struct{}, ioLimit),
 			LaneAI:     make(chan struct{}, aiLimit),
 		},
-		baseCtx:    ctx,
-		baseCancel: cancel,
-		active:     make(map[int64]context.CancelFunc),
+		baseCtx:      ctx,
+		baseCancel:   cancel,
+		active:       make(map[int64]context.CancelFunc),
+		itemProgress: make(map[int64]ItemProgress),
 	}
+}
+
+// ItemProgress returns the latest live current-book progress for an active job.
+func (r *Runner) ItemProgress(jobID int64) (ItemProgress, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	item, ok := r.itemProgress[jobID]
+	return item, ok
 }
 
 // LaneForJobType returns the default concurrency lane for a given JobType.
@@ -233,6 +262,7 @@ func (r *Runner) execute(
 		jobCancel()
 		r.mu.Lock()
 		delete(r.active, job.ID)
+		delete(r.itemProgress, job.ID)
 		r.mu.Unlock()
 	}()
 
@@ -285,7 +315,20 @@ func (r *Runner) execute(
 		})
 	}
 
-	runErr := safeCallTask(jobCtx, fn, report)
+	taskCtx := context.WithValue(jobCtx, itemReporterKey{}, func(item ItemProgress) {
+		item.Percent = min(100.0, max(0.0, item.Percent))
+		r.mu.Lock()
+		r.itemProgress[job.ID] = item
+		r.mu.Unlock()
+		r.bus.Publish(Event{
+			Type:    EventJobProgress,
+			ForgeID: item.ForgeID,
+			JobID:   job.ID,
+			Payload: map[string]any{"item_progress": item},
+		})
+	})
+
+	runErr := safeCallTask(taskCtx, fn, report)
 
 	progressMu.Lock()
 	finalPct := lastPercent

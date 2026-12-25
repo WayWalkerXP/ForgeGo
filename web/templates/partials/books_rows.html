@@ -1,7 +1,7 @@
 {{define "books_rows"}}
 {{if not .}}
 <tr>
-  <td colspan="9" class="empty-state">No library books tracked yet. Click <strong>Import / Sync Library</strong> to index your existing library, or process books from <strong>Incoming</strong>.</td>
+  <td colspan="10" class="empty-state">No library books tracked yet. Click <strong>Import / Sync Library</strong> to index your existing library, or process books from <strong>Incoming</strong>.</td>
 </tr>
 {{else}}
 {{range .}}
@@ -15,6 +15,7 @@
   <td class="col-title" title="{{.Title}}">{{.Title}}</td>
   <td class="col-series" title="{{.SeriesDisplay}}">{{.SeriesDisplay}}</td>
   <td class="col-fmt">{{.Format}}</td>
+  <td class="col-audio" title="Bitrate (kbps) / Channels">{{.AudioDisplay}}</td>
   <td class="col-dur">{{.DurationDisplay}}</td>
   <td class="col-asin">{{.AudibleASIN}}</td>
   <td class="col-actions-wide">

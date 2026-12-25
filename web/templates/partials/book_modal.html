@@ -83,7 +83,7 @@
               <span class="muted" style="font-size:11px;">
                 If ASIN is supplied, Audible is queried directly by ASIN; otherwise Title &amp; Author are searched.
               </span>
-              <button type="submit" class="btn btn-primary">Query Audible</button>
+              <button type="submit" class="btn btn-primary" data-busy-label="Querying…">Query Audible</button>
             </div>
           </form>
           <div id="audible-results" class="audible-results">
@@ -94,6 +94,8 @@
         </div>
       {{else}}
         <form id="book-edit-form"
+              data-save-form="true"
+              data-is-library="{{if .IsLibrary}}true{{else}}false{{end}}"
               hx-post="/ui/books/{{.Book.ForgeID}}/metadata"
               hx-target="#modal-root"
               hx-swap="innerHTML">
@@ -101,12 +103,16 @@
           <input type="hidden" name="cover_url" value="{{.Book.CoverURL}}">
           <div class="editor-grid">
             <div class="editor-left">
-              <div class="cover-box">
-                <img src="/api/books/{{.Book.ForgeID}}/cover"
-                     alt="Current cover"
-                     class="cover-img"
-                     onerror="this.style.display='none'; this.nextElementSibling.style.display='flex';">
-                <div class="cover-placeholder" style="display:none;">No Embedded Cover</div>
+              <div class="cover-stack">
+                <div class="cover-box">
+                  <img src="/api/books/{{.Book.ForgeID}}/cover"
+                       alt="Current cover"
+                       class="cover-img"
+                       onload="if (this.naturalWidth > 0) this.closest('.cover-stack').querySelector('.cover-res').textContent = this.naturalWidth + '×' + this.naturalHeight;"
+                       onerror="this.style.display='none'; this.nextElementSibling.style.display='flex'; this.closest('.cover-stack').querySelector('.cover-res').textContent = '';">
+                  <div class="cover-placeholder" style="display:none;">No Embedded Cover</div>
+                </div>
+                <div class="cover-res"></div>
               </div>
               <div class="meta-summary">
                 <div><span class="muted">Path:</span> <code style="word-break:break-all;">{{.Book.RelativePath}}</code></div>
@@ -170,13 +176,16 @@
           </div>
 
           <div class="modal-footer">
-            <button type="button" class="btn" onclick="forgeCloseModal()">Cancel</button>
+            <div style="display:flex;align-items:center;gap:10px;">
+              <button type="button" class="btn" onclick="forgeCloseModal()">Cancel</button>
+              <span class="modal-saving-hint" aria-live="polite"></span>
+            </div>
             <div style="display:flex;gap:8px;">
               {{if .IsLibrary}}
-                <button type="submit" class="btn btn-warn">Save &amp; Write Tags</button>
+                <button type="submit" class="btn btn-warn" data-busy-label="Saving…">Save &amp; Write Tags</button>
               {{else}}
-                <button type="submit" class="btn">Save (Staged)</button>
-                <button type="submit" name="mark_ready" value="true" class="btn btn-ok">Save &amp; Mark Ready</button>
+                <button type="submit" class="btn" data-busy-label="Saving…">Save (Staged)</button>
+                <button type="submit" name="mark_ready" value="true" class="btn btn-ok" data-busy-label="Saving…">Save &amp; Mark Ready</button>
               {{end}}
             </div>
           </div>

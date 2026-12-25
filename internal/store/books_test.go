@@ -153,3 +153,50 @@ func TestStore_BookValidationErrors(t *testing.T) {
 		})
 	}
 }
+
+func TestStore_ListBooksSorting(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	st := openTestStore(t)
+
+	seed := []store.Book{
+		{ForgeID: "01920000-0000-7000-8000-00000000000a", RelativePath: "z.m4b", Disposition: store.DispositionShelved, Author: "Zoe", Title: "Beta", BitrateKbps: 128, Channels: 2, DurationSec: 3600},
+		{ForgeID: "01920000-0000-7000-8000-00000000000b", RelativePath: "a.m4b", Disposition: store.DispositionShelved, Author: "Alice", Title: "Alpha", BitrateKbps: 64, Channels: 1, DurationSec: 7200},
+		{ForgeID: "01920000-0000-7000-8000-00000000000c", RelativePath: "m.m4b", Disposition: store.DispositionShelved, Author: "Maya", Title: "Gamma", BitrateKbps: 96, Channels: 1, DurationSec: 1800},
+	}
+	for _, b := range seed {
+		if _, err := st.CreateBook(ctx, b); err != nil {
+			t.Fatalf("CreateBook %s: %v", b.ForgeID, err)
+		}
+	}
+
+	ascAuthor, err := st.ListBooks(ctx, store.BookFilter{SortBy: "author", SortDir: "asc"})
+	if err != nil {
+		t.Fatalf("ListBooks author asc: %v", err)
+	}
+	if ascAuthor[0].Author != "Alice" || ascAuthor[1].Author != "Maya" || ascAuthor[2].Author != "Zoe" {
+		t.Errorf("author asc order = %q, %q, %q", ascAuthor[0].Author, ascAuthor[1].Author, ascAuthor[2].Author)
+	}
+
+	descAuthor, err := st.ListBooks(ctx, store.BookFilter{SortBy: "author", SortDir: "desc"})
+	if err != nil {
+		t.Fatalf("ListBooks author desc: %v", err)
+	}
+	if descAuthor[0].Author != "Zoe" || descAuthor[1].Author != "Maya" || descAuthor[2].Author != "Alice" {
+		t.Errorf("author desc order = %q, %q, %q", descAuthor[0].Author, descAuthor[1].Author, descAuthor[2].Author)
+	}
+
+	descAudio, err := st.ListBooks(ctx, store.BookFilter{SortBy: "audio", SortDir: "desc"})
+	if err != nil {
+		t.Fatalf("ListBooks audio desc: %v", err)
+	}
+	if descAudio[0].BitrateKbps != 128 || descAudio[1].BitrateKbps != 96 || descAudio[2].BitrateKbps != 64 {
+		t.Errorf("audio desc order = %d, %d, %d", descAudio[0].BitrateKbps, descAudio[1].BitrateKbps, descAudio[2].BitrateKbps)
+	}
+
+	// Unknown sort key falls back safely without error.
+	if _, err := st.ListBooks(ctx, store.BookFilter{SortBy: "DROP TABLE books;", SortDir: "asc"}); err != nil {
+		t.Fatalf("unexpected error on unknown sort key: %v", err)
+	}
+}

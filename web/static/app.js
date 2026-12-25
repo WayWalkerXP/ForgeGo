@@ -4,6 +4,8 @@
   root.setAttribute("data-theme", savedTheme);
 
   let rememberedForgeId = null;
+  let modalBusy = false;
+  let lastClickedSubmitter = null;
 
   window.forgeToggleTheme = function () {
     const next = root.getAttribute("data-theme") === "dark" ? "light" : "dark";
@@ -17,6 +19,7 @@
   };
 
   window.forgeCloseModal = function () {
+    if (modalBusy) return;
     const modalRoot = document.getElementById("modal-root");
     if (modalRoot) {
       modalRoot.innerHTML = "";
@@ -25,6 +28,88 @@
       applyRowSelection(rememberedForgeId, false);
     }
   };
+
+  function syncSortHeaders() {
+    const sortInput = document.getElementById("book-sort");
+    const dirInput = document.getElementById("book-dir");
+    if (!sortInput || !dirInput) return;
+    const activeCol = sortInput.value || "";
+    const activeDir = dirInput.value === "desc" ? "desc" : "asc";
+    document.querySelectorAll("th.sortable").forEach((th) => {
+      const col = th.getAttribute("data-sort");
+      const ind = th.querySelector(".sort-ind");
+      if (col && col === activeCol) {
+        th.classList.add("is-sorted");
+        if (ind) ind.textContent = activeDir === "desc" ? " ▼" : " ▲";
+      } else {
+        th.classList.remove("is-sorted");
+        if (ind) ind.textContent = "";
+      }
+    });
+  }
+
+  window.forgeToggleSort = function (th) {
+    const sortInput = document.getElementById("book-sort");
+    const dirInput = document.getElementById("book-dir");
+    if (!sortInput || !dirInput || !th) return;
+    const col = th.getAttribute("data-sort") || "";
+    if (!col) return;
+
+    if (sortInput.value === col) {
+      dirInput.value = dirInput.value === "desc" ? "asc" : "desc";
+    } else {
+      sortInput.value = col;
+      dirInput.value = "asc";
+    }
+    syncSortHeaders();
+    document.body.dispatchEvent(new CustomEvent("forgeSortChanged"));
+  };
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", function () {
+      syncSortHeaders();
+      initToastAutoDismiss();
+    });
+  } else {
+    syncSortHeaders();
+    initToastAutoDismiss();
+  }
+
+  function initToastAutoDismiss() {
+    const toastArea = document.getElementById("toast-area");
+    if (!toastArea) return;
+
+    let fadeTimer = null;
+    let clearTimer = null;
+
+    function clearTimers() {
+      if (fadeTimer) { clearTimeout(fadeTimer); fadeTimer = null; }
+      if (clearTimer) { clearTimeout(clearTimer); clearTimer = null; }
+    }
+
+    function scheduleDismiss() {
+      clearTimers();
+      if (toastArea.children.length === 0) return;
+      toastArea.classList.remove("toast-fade");
+      fadeTimer = setTimeout(function () {
+        toastArea.classList.add("toast-fade");
+        clearTimer = setTimeout(function () {
+          toastArea.innerHTML = "";
+          toastArea.classList.remove("toast-fade");
+        }, 350);
+      }, 10000);
+    }
+
+    toastArea.addEventListener("click", function () {
+      clearTimers();
+      toastArea.innerHTML = "";
+      toastArea.classList.remove("toast-fade");
+    });
+
+    const obs = new MutationObserver(scheduleDismiss);
+    obs.observe(toastArea, { childList: true, subtree: true });
+    scheduleDismiss();
+  }
 
   function applyRowSelection(forgeId, scrollIntoView) {
     if (!forgeId) return;
@@ -48,6 +133,13 @@
     }
   });
 
+  document.body.addEventListener("forgeLibraryCount", function (e) {
+    const el = document.getElementById("library-count-summary");
+    if (el && e.detail && typeof e.detail.text === "string") {
+      el.textContent = e.detail.text;
+    }
+  });
+
   document.body.addEventListener("htmx:afterSwap", function (e) {
     if (!rememberedForgeId) return;
     const target = e.detail && e.detail.target;
@@ -56,8 +148,13 @@
     }
   });
 
-  // Allow clicking any dense table row to select it.
+  // Track which submit button triggered an HTMX form so multi-button forms highlight the right one.
   document.addEventListener("click", function (e) {
+    const submitBtn = e.target.closest && e.target.closest('button[type="submit"], button:not([type])');
+    if (submitBtn && submitBtn.form) {
+      lastClickedSubmitter = submitBtn;
+    }
+
     const row = e.target.closest && e.target.closest("table.dense tbody tr[data-row]");
     if (row) {
       const id = row.getAttribute("data-row");
@@ -67,6 +164,84 @@
       }
     }
   });
+
+  function setFormBusy(form, busy) {
+    if (!form) return;
+    const isSaveForm = form.getAttribute("data-save-form") === "true";
+    const isLibrary = form.getAttribute("data-is-library") === "true";
+    const dialog = form.closest(".modal-dialog");
+
+    if (isSaveForm) {
+      modalBusy = busy;
+    }
+
+    const scope = (isSaveForm && dialog) ? dialog : form;
+    const buttons = scope.querySelectorAll("button");
+
+    if (busy) {
+      let activeBtn = (lastClickedSubmitter && form.contains(lastClickedSubmitter))
+        ? lastClickedSubmitter
+        : form.querySelector('button[data-busy-label], button[type="submit"]');
+
+      buttons.forEach((btn) => {
+        btn.dataset.prevDisabled = btn.disabled ? "1" : "0";
+        btn.disabled = true;
+      });
+      if (activeBtn && activeBtn.dataset.busyLabel) {
+        activeBtn.dataset.origLabel = activeBtn.textContent;
+        activeBtn.textContent = activeBtn.dataset.busyLabel;
+        activeBtn.classList.add("btn-busy");
+      }
+      if (isSaveForm) {
+        const hint = form.querySelector(".modal-saving-hint");
+        if (hint) {
+          hint.textContent = isLibrary
+            ? "Writing tags to file — large files over network storage may take a minute…"
+            : "Saving changes…";
+        }
+      }
+    } else {
+      buttons.forEach((btn) => {
+        if (btn.dataset.origLabel !== undefined) {
+          btn.textContent = btn.dataset.origLabel;
+          delete btn.dataset.origLabel;
+        }
+        btn.classList.remove("btn-busy");
+        if (btn.dataset.prevDisabled !== undefined) {
+          btn.disabled = btn.dataset.prevDisabled === "1";
+          delete btn.dataset.prevDisabled;
+        } else {
+          btn.disabled = false;
+        }
+      });
+      const hint = form.querySelector(".modal-saving-hint");
+      if (hint) hint.textContent = "";
+    }
+  }
+
+  document.body.addEventListener("htmx:beforeRequest", function (e) {
+    const elt = e.detail && e.detail.elt;
+    if (!elt) return;
+    const form = elt.tagName === "FORM" ? elt : (elt.closest && elt.closest("form"));
+    if (form && form.querySelector("button[data-busy-label]")) {
+      setFormBusy(form, true);
+    }
+  });
+
+  function clearFormBusy(e) {
+    const elt = e.detail && e.detail.elt;
+    const form = elt && (elt.tagName === "FORM" ? elt : (elt.closest && elt.closest("form")));
+    if (form && form.querySelector("button[data-busy-label]")) {
+      setFormBusy(form, false);
+    } else {
+      modalBusy = false;
+    }
+    lastClickedSubmitter = null;
+  }
+
+  document.body.addEventListener("htmx:afterRequest", clearFormBusy);
+  document.body.addEventListener("htmx:sendError", clearFormBusy);
+  document.body.addEventListener("htmx:responseError", clearFormBusy);
 
   function isTyping(el) {
     if (!el) return false;

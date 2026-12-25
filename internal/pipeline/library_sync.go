@@ -201,11 +201,16 @@ func (p *Pipeline) syncOneLibraryFolder(
 		sidecarID = ""
 	}
 
-	// Fast path: .forge_id matches a known shelved book whose size + mtime are unchanged.
+	// Fast path: .forge_id matches a known shelved book whose size + mtime are unchanged,
+	// already has probed audio stream metadata, and has non-blank author/title (so books that
+	// previously failed tag parsing automatically re-read on the next sync).
 	if sidecarID != "" {
 		if prev, ok := existingByID[sidecarID]; ok &&
 			prev.FileSize == fileSize &&
-			prev.FileMtime == fileMtime {
+			prev.FileMtime == fileMtime &&
+			prev.BitrateKbps > 0 &&
+			prev.Channels > 0 &&
+			(strings.TrimSpace(prev.Author) != "" || strings.TrimSpace(prev.Title) != "") {
 			if prev.RelativePath != relPath || prev.Disposition != store.DispositionShelved {
 				prev.RelativePath = relPath
 				prev.Disposition = store.DispositionShelved
@@ -224,11 +229,17 @@ func (p *Pipeline) syncOneLibraryFolder(
 		meta = media.Metadata{}
 	}
 
-	var totalDur float64
-	for _, f := range cand.files {
+	var (
+		totalDur    float64
+		primaryInfo media.AudioInfo
+	)
+	for idx, f := range cand.files {
 		info, probeErr := media.Probe(ctx, f)
 		if probeErr != nil {
 			continue
+		}
+		if idx == 0 {
+			primaryInfo = info
 		}
 		totalDur += info.DurationSec
 	}
@@ -273,6 +284,8 @@ func (p *Pipeline) syncOneLibraryFolder(
 		prev.RelativePath = relPath
 		prev.Disposition = store.DispositionShelved
 		prev.DurationSec = totalDur
+		prev.BitrateKbps = primaryInfo.BitrateKbps()
+		prev.Channels = primaryInfo.Channels
 		prev.Format = format
 		prev.TagStamped = tagStamped || prev.TagStamped
 		prev.FileSize = fileSize
@@ -290,6 +303,8 @@ func (p *Pipeline) syncOneLibraryFolder(
 		RelativePath: relPath,
 		Disposition:  store.DispositionShelved,
 		DurationSec:  totalDur,
+		BitrateKbps:  primaryInfo.BitrateKbps(),
+		Channels:     primaryInfo.Channels,
 		Format:       format,
 		TagStamped:   tagStamped,
 		FileSize:     fileSize,

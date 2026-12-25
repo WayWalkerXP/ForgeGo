@@ -315,3 +315,16 @@ func formatDuration(sec float64) string {
 	}
 	return fmt.Sprintf("%dm%02ds", minVal, total%60)
 }
+
+func formatAudioStream(bitrateKbps, channels int) string {
+	if bitrateKbps <= 0 && channels <= 0 {
+		return "—"
+	}
+	if bitrateKbps > 0 && channels > 0 {
+		return fmt.Sprintf("%d/%d", bitrateKbps, channels)
+	}
+	if bitrateKbps > 0 {
+		return fmt.Sprintf("%d/—", bitrateKbps)
+	}
+	return fmt.Sprintf("—/%d", channels)
+}

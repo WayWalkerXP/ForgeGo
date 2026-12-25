@@ -1,9 +1,10 @@
 {{define "library_view"}}
 <div class="toolbar">
-  <form class="toolbar-group"
+  <form id="book-filter-form"
+        class="toolbar-group"
         hx-get="/ui/books/table"
         hx-target="#books-table-body"
-        hx-trigger="input changed delay:200ms from:#book-search, change from:#book-disposition"
+        hx-trigger="input changed delay:200ms from:#book-search, change from:#book-disposition, forgeSortChanged from:body"
         onsubmit="return false;">
     <input id="book-search" type="text" name="q" value="{{.Search}}" placeholder="Filter library author, title, series, narrator, ASIN… (/)" style="width: 340px;">
     <select id="book-disposition" name="disposition">
@@ -11,11 +12,11 @@
       <option value="shelved" {{if eq .Disposition "shelved"}}selected{{end}}>shelved</option>
       <option value="missing" {{if eq .Disposition "missing"}}selected{{end}}>missing</option>
     </select>
+    <input id="book-sort" type="hidden" name="sort" value="{{.SortBy}}">
+    <input id="book-dir" type="hidden" name="dir" value="{{.SortDir}}">
   </form>
   <div class="toolbar-group">
-    {{if gt .TotalTabCount .ShownCount}}
-      <span class="muted">Showing {{.ShownCount}} of {{.TotalTabCount}} — search to narrow</span>
-    {{end}}
+    <span id="library-count-summary" class="muted">{{.CountSummary}}</span>
     <button class="btn"
             hx-post="/ui/actions/library-sync"
             hx-target="#toast-area"
@@ -29,20 +30,21 @@
 
 <div class="table-wrap"
      hx-get="/ui/books/table"
-     hx-include="#book-search,#book-disposition"
+     hx-include="#book-search,#book-disposition,#book-sort,#book-dir"
      hx-trigger="sse:book.updated, sse:proposal.created, sse:proposal.resolved, sse:operation.reverted, forgeBookSaved from:body"
      hx-target="#books-table-body">
   <table class="dense">
     <thead>
       <tr>
-        <th class="col-id">FORGE_ID</th>
-        <th class="col-status">Status</th>
-        <th class="col-author">Author</th>
-        <th class="col-title">Title</th>
-        <th class="col-series">Series</th>
-        <th class="col-fmt">Fmt</th>
-        <th class="col-dur">Duration</th>
-        <th class="col-asin">ASIN</th>
+        <th class="col-id sortable" data-sort="id" onclick="forgeToggleSort(this)">FORGE_ID<span class="sort-ind"></span></th>
+        <th class="col-status sortable" data-sort="status" onclick="forgeToggleSort(this)">Status<span class="sort-ind"></span></th>
+        <th class="col-author sortable" data-sort="author" onclick="forgeToggleSort(this)">Author<span class="sort-ind"></span></th>
+        <th class="col-title sortable" data-sort="title" onclick="forgeToggleSort(this)">Title<span class="sort-ind"></span></th>
+        <th class="col-series sortable" data-sort="series" onclick="forgeToggleSort(this)">Series<span class="sort-ind"></span></th>
+        <th class="col-fmt sortable" data-sort="fmt" onclick="forgeToggleSort(this)">Fmt<span class="sort-ind"></span></th>
+        <th class="col-audio sortable" data-sort="audio" onclick="forgeToggleSort(this)" title="Bitrate (kbps) / Audio channels (click to sort)">Br/Ch<span class="sort-ind"></span></th>
+        <th class="col-dur sortable" data-sort="duration" onclick="forgeToggleSort(this)">Duration<span class="sort-ind"></span></th>
+        <th class="col-asin sortable" data-sort="asin" onclick="forgeToggleSort(this)">ASIN<span class="sort-ind"></span></th>
         <th class="col-actions-wide">Actions</th>
       </tr>
     </thead>

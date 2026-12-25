@@ -39,7 +39,7 @@ func TestParseAndValidateProposal(t *testing.T) {
 		},
 		{
 			name:    "valid json inside markdown fence",
-			raw:     "```json\n{\"forge_id\":\"01920000-0000-7000-8000-000000000001\",\"confidence\":0.85,\"reasoning\":\"clean\",\"changes\":{\"author\":\"Frank Herbert\"}}\n```",
+			raw:     "```json\n{\"forge_id\":\"01920000-0000-7000-8000-000000000001\",\"confidence\":0.85,\"reasoning\":\"clean\",\"changes\":{\"author\":\"Frank Herbert\",\"comment\":\"A sweeping sci-fi epic...\\nSet on Arrakis.\"}}\n```",
 			wantErr: false,
 		},
 		{

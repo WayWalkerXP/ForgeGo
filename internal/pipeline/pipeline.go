@@ -16,6 +16,17 @@ import (
 	"github.com/waywalkerxp/forgego/internal/store"
 )
 
+// BookProgress reports both per-book progress (0..100, resetting on each book)
+// and overall batch progress (0..100 across all eligible books in the run).
+type BookProgress struct {
+	BookIndex   int
+	BookTotal   int
+	ForgeID     string
+	Title       string
+	BookPercent float64
+	JobPercent  float64
+}
+
 // RunOptions controls one deterministic pipeline pass.
 type RunOptions struct {
 	// SkipSettle bypasses the settle wait and min-age guard (useful in tests or attended CLI runs).
@@ -29,6 +40,8 @@ type RunOptions struct {
 	EncodeMode media.EncodeMode
 	// OnProgress receives live ffmpeg conversion progress callbacks.
 	OnProgress media.ProgressFunc
+	// OnBookProgress receives structured per-book and overall batch progress updates.
+	OnBookProgress func(BookProgress)
 }
 
 // BookRunResult reports the outcome for a single processed candidate.
@@ -139,16 +152,73 @@ func (p *Pipeline) Run(ctx context.Context, opts RunOptions) (RunSummary, error)
 		summary.Unsettled = split.Pending
 	}
 
-	// Step 4..7: Process each settled book deterministically.
-	for _, cand := range candidates {
+	// Pre-filter eligible candidates when RequireReady is active so batch progress
+	// reflects the exact count of books actually being processed in this run.
+	eligible := candidates
+	eligibleMeta := make(map[string]store.Book, len(candidates))
+	if opts.RequireReady {
+		eligible = make([]Candidate, 0, len(candidates))
+		for _, cand := range candidates {
+			if book, ok := p.lookupCandidateBook(ctx, cand); ok && IsBookReadyForRun(book, p.cfg.AI.AutoApplyThreshold) {
+				eligible = append(eligible, cand)
+				eligibleMeta[cand.Path] = book
+			} else {
+				summary.HeldBack = append(summary.HeldBack, cand.Path)
+			}
+		}
+	}
+
+	// Step 4..7: Process each eligible settled book deterministically.
+	totalBooks := len(eligible)
+	for i, cand := range eligible {
 		if err := ctx.Err(); err != nil {
 			return summary, err
 		}
-		res := p.processCandidate(ctx, cand, opts)
+
+		bookInfo := eligibleMeta[cand.Path]
+		bookTitle := bookInfo.Title
+		if bookTitle == "" {
+			bookTitle = filepath.Base(cand.Path)
+		}
+		bookForgeID := bookInfo.ForgeID
+
+		emitProgress := func(bookPct float64) {
+			if opts.OnBookProgress == nil || totalBooks == 0 {
+				return
+			}
+			bp := min(100.0, max(0.0, bookPct))
+			jp := ((float64(i) + bp/100.0) / float64(totalBooks)) * 100.0
+			opts.OnBookProgress(BookProgress{
+				BookIndex:   i + 1,
+				BookTotal:   totalBooks,
+				ForgeID:     bookForgeID,
+				Title:       bookTitle,
+				BookPercent: bp,
+				JobPercent:  min(100.0, max(0.0, jp)),
+			})
+		}
+
+		emitProgress(0)
+		bookOpts := opts
+		if opts.OnBookProgress != nil {
+			origProgress := opts.OnProgress
+			bookOpts.OnProgress = func(pr media.Progress) {
+				if origProgress != nil {
+					origProgress(pr)
+				}
+				emitProgress(pr.Percent)
+			}
+		}
+
+		res := p.processCandidate(ctx, cand, bookOpts)
 		if res.HeldBack {
 			summary.HeldBack = append(summary.HeldBack, cand.Path)
 			continue
 		}
+		if res.ForgeID != "" {
+			bookForgeID = res.ForgeID
+		}
+		emitProgress(100)
 		summary.Results = append(summary.Results, res)
 		if res.Err != nil {
 			summary.Errors = append(summary.Errors, fmt.Sprintf("%s: %v", filepath.Base(cand.Path), res.Err))
@@ -406,6 +476,8 @@ func (p *Pipeline) processCandidate(ctx context.Context, cand Candidate, opts Ru
 			RelativePath: p.relativePath(cand.Path),
 			Disposition:  store.DispositionIncoming,
 			DurationSec:  totalDur,
+			BitrateKbps:  primaryInfo.BitrateKbps(),
+			Channels:     primaryInfo.Channels,
 			Format:       strings.TrimPrefix(strings.ToLower(filepath.Ext(cand.Files[0])), "."),
 		}
 		applyMetadataToBook(&book, meta)
@@ -427,7 +499,7 @@ func (p *Pipeline) processCandidate(ctx context.Context, cand Candidate, opts Ru
 	}
 
 	// Decide whether conversion/downcoding to M4B is required.
-	isSingleM4B := !cand.IsFolder && strings.EqualFold(filepath.Ext(cand.Files[0]), ".m4b")
+	isSingleM4B := len(cand.Files) == 1 && strings.EqualFold(filepath.Ext(cand.Files[0]), ".m4b")
 	mode := opts.EncodeMode
 	if mode == "" {
 		if media.DetectDramatic(meta) {
@@ -438,8 +510,8 @@ func (p *Pipeline) processCandidate(ctx context.Context, cand Candidate, opts Ru
 	}
 	target := media.DecideEncoding(primaryInfo, mode, p.cfg.Encoding.MaxBitrateKbps)
 	needsConvert := !isSingleM4B
-	if isSingleM4B && (opts.EncodeMode == media.ModeDowncode || opts.EncodeMode == media.ModeDrama) && !target.Declined {
-		// Re-encode an existing M4B when explicitly downcoding/drama-encoding and target reduces bitrate or channels.
+	if isSingleM4B && (mode == media.ModeDowncode || mode == media.ModeDrama) && !target.Declined {
+		// Re-encode an existing M4B whenever the selected downcode/drama rule reduces bitrate or channels.
 		if target.BitrateKbps < primaryInfo.NormalizedBitrateKbps() || target.Channels < primaryInfo.Channels {
 			needsConvert = true
 		}
@@ -509,10 +581,12 @@ func (p *Pipeline) processCandidate(ctx context.Context, cand Candidate, opts Ru
 			SHA256Partial: convHash,
 		})
 
-		// Update book format, duration, and relative path to converted M4B.
+		// Update book format, duration, stream info, and relative path to converted M4B.
 		if book, err := p.store.GetBook(ctx, forgeID); err == nil {
 			book.Format = "m4b"
 			book.DurationSec = convRes.Info.DurationSec
+			book.BitrateKbps = convRes.Info.BitrateKbps()
+			book.Channels = convRes.Info.Channels
 			book.RelativePath = p.relativePath(workingPath)
 			_, _ = p.store.UpdateBook(ctx, book)
 		}
@@ -656,6 +730,30 @@ func (p *Pipeline) processCandidate(ctx context.Context, cand Candidate, opts Ru
 
 	res.FinalPath = workingPath
 	return res
+}
+
+func (p *Pipeline) lookupCandidateBook(ctx context.Context, cand Candidate) (store.Book, bool) {
+	if len(cand.Files) == 0 {
+		return store.Book{}, false
+	}
+	for _, f := range cand.Files {
+		if id, err := identity.ReadForgeID(ctx, f); err == nil && identity.IsValidForgeID(id) {
+			if b, err := p.store.GetBook(ctx, id); err == nil {
+				return b, true
+			}
+		}
+	}
+	if cand.IsFolder {
+		if id, err := identity.ReadSidecar(cand.Path); err == nil && identity.IsValidForgeID(id) {
+			if b, err := p.store.GetBook(ctx, id); err == nil {
+				return b, true
+			}
+		}
+	}
+	if b, err := p.store.GetBookByRelativePath(ctx, p.relativePath(cand.Path)); err == nil {
+		return b, true
+	}
+	return store.Book{}, false
 }
 
 func (p *Pipeline) resolveOrMintForgeID(ctx context.Context, cand Candidate, fingerprint string) (string, bool, error) {

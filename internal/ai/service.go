@@ -473,18 +473,17 @@ func (s *Service) lookupAudibleBestMatch(ctx context.Context, tags media.Metadat
 		AllowUSFallback: allowUSFallback,
 		Limit:           5,
 	}
-	if strings.TrimSpace(tags.AudibleASIN) != "" {
-		if prod, _, err := s.audible.LookupASIN(ctx, tags.AudibleASIN, opts); err == nil {
-			return &prod
-		}
+	best := s.audible.BestUnattendedMatch(
+		ctx,
+		tags.EffectiveTitle(),
+		tags.EffectiveAuthor(),
+		tags.AudibleASIN,
+		localDurationSec,
+		opts,
+	)
+	if best == nil {
+		return nil
 	}
-	query := strings.TrimSpace(tags.EffectiveTitle() + " " + tags.EffectiveAuthor())
-	if query != "" {
-		if results, _, err := s.audible.Search(ctx, query, opts); err == nil && len(results) > 0 {
-			ranked := audible.RankCandidates(tags.EffectiveTitle(), tags.EffectiveAuthor(), tags.AudibleASIN, localDurationSec, results)
-			best := ranked[0].Product
-			return &best
-		}
-	}
-	return nil
+	prod := best.Product
+	return &prod
 }

@@ -38,7 +38,8 @@ Respond with a SINGLE valid JSON object matching this exact structure (no markdo
     "genre": "<string, optional>",
     "publisher": "<string, optional>",
     "language": "<string, optional>",
-    "audible_asin": "<10-char uppercase ASIN, optional>"
+    "audible_asin": "<10-char uppercase ASIN, optional>",
+    "comment": "<book description/blurb, optional>"
   }
 }
 Rules:

@@ -1,6 +1,7 @@
 package audible
 
 import (
+	"context"
 	"fmt"
 	"math"
 	"sort"
@@ -106,6 +107,56 @@ func ScoreCandidate(localTitle, localAuthor, localASIN string, localDurationSec 
 		RuntimeWarning:  runtimeWarn,
 		MissingCoreMeta: missingCore,
 	}
+}
+
+// HasCoreMetadata reports whether a product has non-empty Title and Author.
+func (p Product) HasCoreMetadata() bool {
+	return strings.TrimSpace(p.Title) != "" && strings.TrimSpace(p.Author) != ""
+}
+
+// BestUnattendedMatch resolves the best Audible match for unattended lookups:
+//  1. If asin is supplied, query by ASIN first.
+//  2. If the ASIN lookup returns a complete match (both Title and Author present), use it.
+//  3. If the ASIN lookup fails OR returns a stub missing Title or Author (common when
+//     Audible retires/replaces an ASIN), fall back to searching by Title + Author and
+//     ranking results with fuzzy runtime comparison.
+func (c *Client) BestUnattendedMatch(
+	ctx context.Context,
+	localTitle, localAuthor, localASIN string,
+	localDurationSec float64,
+	opts LookupOptions,
+) *RankedCandidate {
+	var partialASIN *RankedCandidate
+	if asin := strings.ToUpper(strings.TrimSpace(localASIN)); asin != "" {
+		if prod, _, err := c.LookupASIN(ctx, asin, opts); err == nil {
+			scored := ScoreCandidate(localTitle, localAuthor, asin, localDurationSec, prod)
+			if prod.HasCoreMetadata() {
+				return &scored
+			}
+			// Stub product missing title or author -> keep as last-resort fallback and retry by title/author.
+			partialASIN = &scored
+		}
+	}
+
+	query := strings.TrimSpace(localTitle + " " + localAuthor)
+	if query != "" {
+		searchOpts := opts
+		if searchOpts.Limit <= 0 {
+			searchOpts.Limit = 5
+		}
+		if results, _, err := c.Search(ctx, query, searchOpts); err == nil && len(results) > 0 {
+			// Pass empty localASIN here so a retired/stale ASIN cannot outrank a clean replacement edition.
+			ranked := RankCandidates(localTitle, localAuthor, "", localDurationSec, results)
+			for i := range ranked {
+				if ranked[i].Product.HasCoreMetadata() {
+					return &ranked[i]
+				}
+			}
+			return &ranked[0]
+		}
+	}
+
+	return partialASIN
 }
 
 // RankCandidates scores products and sorts them from highest to lowest confidence.

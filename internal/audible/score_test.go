@@ -1,6 +1,10 @@
 package audible_test
 
 import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -85,5 +89,73 @@ func TestRankCandidates_OrderingAndCaps(t *testing.T) {
 				t.Errorf("missing core meta confidence = %.2f, want <= 0.60", r.Confidence)
 			}
 		}
+	}
+}
+
+func TestBestUnattendedMatch_FallsBackWhenASINMissingTitleOrAuthor(t *testing.T) {
+	t.Parallel()
+
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.HasPrefix(r.URL.Path, "/1.0/catalog/products/B00GOOD001"):
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"product": map[string]any{
+					"asin":               "B00GOOD001",
+					"title":              "Dune",
+					"authors":            []map[string]string{{"name": "Frank Herbert"}},
+					"runtime_length_min": 1260,
+				},
+			})
+		case strings.HasPrefix(r.URL.Path, "/1.0/catalog/products/B00STUB001"):
+			// Retired ASIN returns stub with missing author.
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"product": map[string]any{
+					"asin":               "B00STUB001",
+					"title":              "Dune",
+					"authors":            []map[string]string{},
+					"runtime_length_min": 1260,
+				},
+			})
+		case strings.HasPrefix(r.URL.Path, "/1.0/catalog/products/B00MISS001"):
+			w.WriteHeader(http.StatusNotFound)
+		default:
+			// Fallback keyword search returns the replacement edition with full metadata.
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"products": []map[string]any{
+					{
+						"asin":               "B00NEWED01",
+						"title":              "Dune",
+						"authors":            []map[string]string{{"name": "Frank Herbert"}},
+						"runtime_length_min": 1261,
+					},
+				},
+			})
+		}
+	}))
+	defer ts.Close()
+
+	client := audible.NewClient(audible.ClientOptions{
+		DefaultRegion:    "us",
+		BaseURLOverrides: map[string]string{"us": ts.URL},
+	})
+	ctx := context.Background()
+
+	// 1. Complete ASIN hit returns directly without searching.
+	got := client.BestUnattendedMatch(ctx, "Dune", "Frank Herbert", "B00GOOD001", 1260*60, audible.LookupOptions{})
+	if got == nil || got.Product.ASIN != "B00GOOD001" {
+		t.Fatalf("complete ASIN match = %+v, want B00GOOD001", got)
+	}
+
+	// 2. Stub ASIN (missing author) falls back to Title+Author search and finds replacement ASIN.
+	got = client.BestUnattendedMatch(ctx, "Dune", "Frank Herbert", "B00STUB001", 1260*60, audible.LookupOptions{})
+	if got == nil || got.Product.ASIN != "B00NEWED01" || got.Product.Author != "Frank Herbert" {
+		t.Fatalf("stub ASIN fallback = %+v, want B00NEWED01 with author", got)
+	}
+
+	// 3. 404 ASIN falls back to Title+Author search.
+	got = client.BestUnattendedMatch(ctx, "Dune", "Frank Herbert", "B00MISS001", 1260*60, audible.LookupOptions{})
+	if got == nil || got.Product.ASIN != "B00NEWED01" {
+		t.Fatalf("404 ASIN fallback = %+v, want B00NEWED01", got)
 	}
 }

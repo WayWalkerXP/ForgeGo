@@ -79,6 +79,7 @@ type ProposedMetadata struct {
 	Publisher   *string `json:"publisher,omitempty"`
 	Language    *string `json:"language,omitempty"`
 	AudibleASIN *string `json:"audible_asin,omitempty"`
+	Comment     *string `json:"comment,omitempty"`
 }
 
 // CleanProposal is the strictly validated structured output returned by a Cleaner.
@@ -107,6 +108,7 @@ func (p CleanProposal) ToTagPatch() media.TagPatch {
 		Publisher:   p.Changes.Publisher,
 		Language:    p.Changes.Language,
 		AudibleASIN: p.Changes.AudibleASIN,
+		Comment:     p.Changes.Comment,
 	}
 }
 
@@ -135,6 +137,7 @@ func (p CleanProposal) DiffLines(current media.Metadata) []string {
 	checkStr("publisher", current.Publisher, p.Changes.Publisher)
 	checkStr("language", current.Language, p.Changes.Language)
 	checkStr("audible_asin", current.AudibleASIN, p.Changes.AudibleASIN)
+	checkStr("comment", current.Comment, p.Changes.Comment)
 
 	if p.Changes.Year != nil {
 		curYear := 0

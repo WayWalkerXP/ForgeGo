@@ -8,7 +8,10 @@ import (
 	"strings"
 )
 
-const maxTagValueLen = 400
+const (
+	maxTagValueLen = 400
+	maxCommentLen  = 4000
+)
 
 var (
 	asinPattern = regexp.MustCompile(`^[A-Z0-9]{10}$`)
@@ -125,6 +128,16 @@ func validateAndSanitizeChanges(c *ProposedMetadata) error {
 		return err
 	}
 
+	if c.Comment != nil {
+		v := strings.TrimSpace(*c.Comment)
+		if v != "" {
+			if err := checkSafeCommentString("comment", v); err != nil {
+				return err
+			}
+		}
+		*c.Comment = v
+	}
+
 	if c.AudibleASIN != nil {
 		v := strings.ToUpper(strings.TrimSpace(*c.AudibleASIN))
 		if v != "" && !asinPattern.MatchString(v) {
@@ -157,6 +170,18 @@ func checkSafeTagString(field, val string, forbidPathSep bool) error {
 	}
 	if forbidPathSep && (strings.ContainsRune(val, '/') || strings.ContainsRune(val, '\\')) {
 		return fmt.Errorf("%w: %s contains disallowed path separator", ErrInvalidProposal, field)
+	}
+	return nil
+}
+
+func checkSafeCommentString(field, val string) error {
+	if len(val) > maxCommentLen {
+		return fmt.Errorf("%w: %s exceeds %d characters", ErrInvalidProposal, field, maxCommentLen)
+	}
+	for _, r := range val {
+		if (r < 0x20 && r != '\n' && r != '\r' && r != '\t') || r == 0x7f {
+			return fmt.Errorf("%w: %s contains disallowed control character", ErrInvalidProposal, field)
+		}
 	}
 	return nil
 }

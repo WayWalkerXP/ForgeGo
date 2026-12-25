@@ -177,7 +177,7 @@ func PatchFromMetadata(target Metadata) TagPatch {
 func ReadTags(ctx context.Context, path string) (Metadata, error) {
 	switch extKind(path) {
 	case "mp4":
-		return readMP4Tags(path)
+		return readMP4Tags(ctx, path)
 	case "mp3":
 		return readMP3Tags(path)
 	case "flac":
@@ -204,8 +204,15 @@ func WriteTags(ctx context.Context, path string, patch TagPatch, safe bool) (bef
 			path,
 			safe,
 			func(p string) error { return writeMP4Tags(p, target) },
-			func(p string) error { _, err := readMP4Tags(p); return err },
+			func(p string) error { _, err := readMP4TagsNative(p); return err },
 		)
+		if err != nil {
+			// Fallback for 64-bit chunk-offset (co64) or non-standard MP4/M4B files
+			// where go-mp4tag fails (e.g. "moov.trak.mdia.minf.stbl.stco box not present").
+			if ffErr := writeMP4TagsFFmpeg(ctx, path, target); ffErr == nil {
+				err = nil
+			}
+		}
 	case "mp3":
 		err = identity.SafeModifyFile(
 			path,
@@ -253,7 +260,20 @@ func extKind(path string) string {
 
 // --- MP4 / M4B ---
 
-func readMP4Tags(path string) (Metadata, error) {
+func readMP4Tags(ctx context.Context, path string) (Metadata, error) {
+	m, err := readMP4TagsNative(path)
+	if err == nil {
+		return m, nil
+	}
+	// Fallback to ffprobe for 64-bit chunk-offset (co64) or fre:ac M4B containers
+	// that go-mp4tag cannot parse (e.g. "stco box not present").
+	if ffMeta, ffErr := readOGGTags(ctx, path); ffErr == nil {
+		return ffMeta, nil
+	}
+	return Metadata{}, err
+}
+
+func readMP4TagsNative(path string) (Metadata, error) {
 	f, err := mp4tag.Open(path)
 	if err != nil {
 		return Metadata{}, fmt.Errorf("opening MP4 %q: %w", path, err)
@@ -288,6 +308,82 @@ func readMP4Tags(path string) (Metadata, error) {
 		Comment:       strings.TrimSpace(t.Comment),
 	}
 	return m, nil
+}
+
+func writeMP4TagsFFmpeg(ctx context.Context, path string, target Metadata) error {
+	bin, err := RequireBinary("ffmpeg")
+	if err != nil {
+		return err
+	}
+	origInfo, err := os.Stat(path)
+	if err != nil {
+		return fmt.Errorf("stat MP4 %q: %w", path, err)
+	}
+
+	dir := filepath.Dir(path)
+	ext := filepath.Ext(path)
+	tmpFile, err := os.CreateTemp(dir, "."+filepath.Base(path)+".forge-tmp-*"+ext)
+	if err != nil {
+		return fmt.Errorf("creating temp MP4 for %q: %w", path, err)
+	}
+	tmpPath := tmpFile.Name()
+	_ = tmpFile.Close()
+	cleanup := func() { _ = os.Remove(tmpPath) }
+
+	yearStr := ""
+	if target.Year != nil && *target.Year > 0 {
+		yearStr = strconv.Itoa(*target.Year)
+	}
+	tagPairs := map[string]string{
+		identity.ForgeIDTagName: target.ForgeID,
+		"artist":                target.Author,
+		"album_artist":          firstNonEmpty(target.AlbumArtist, target.Author),
+		"title":                 target.Title,
+		"album":                 target.Album,
+		tagSubtitle:             target.Subtitle,
+		tagSeries:               target.Series,
+		tagSeriesPart:           target.SeriesIndex,
+		"composer":              target.Narrator,
+		tagNarrator:             target.Narrator,
+		"date":                  yearStr,
+		"genre":                 target.Genre,
+		"publisher":             target.Publisher,
+		tagLanguage:             target.Language,
+		tagAudibleASIN:          target.AudibleASIN,
+		"comment":               target.Comment,
+	}
+
+	args := []string{
+		"-y", "-v", "error",
+		"-i", path,
+		"-map", "0",
+		"-map_chapters", "0",
+		"-c", "copy",
+		"-movflags", "+faststart+use_metadata_tags",
+	}
+	for k, v := range tagPairs {
+		args = append(args, "-metadata", k+"="+v)
+	}
+	args = append(args, "-f", "ipod", tmpPath)
+
+	cmd := exec.CommandContext(ctx, bin, args...)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		cleanup()
+		return fmt.Errorf("ffmpeg writing MP4 tags to %q: %w (%s)", path, err, strings.TrimSpace(string(out)))
+	}
+	if _, err := readOGGTags(ctx, tmpPath); err != nil {
+		cleanup()
+		return fmt.Errorf("verifying MP4 tags on %q: %w", path, err)
+	}
+	if err := os.Chmod(tmpPath, origInfo.Mode().Perm()); err != nil {
+		cleanup()
+		return fmt.Errorf("preserving permissions on %q: %w", path, err)
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		cleanup()
+		return fmt.Errorf("replacing MP4 %q atomically: %w", path, err)
+	}
+	return nil
 }
 
 func writeMP4Tags(path string, target Metadata) error {
@@ -682,21 +778,21 @@ func writeOGGTags(ctx context.Context, path string, target Metadata) error {
 func metadataFromFlatMap(vals map[string]string) Metadata {
 	return Metadata{
 		ForgeID:       vals[identity.ForgeIDTagName],
-		Author:        firstNonEmpty(vals["ARTIST"], vals["AUTHOR"]),
-		AlbumArtist:   vals["ALBUMARTIST"],
-		Title:         vals["TITLE"],
-		Album:         vals["ALBUM"],
+		Author:        firstNonEmpty(vals["ARTIST"], vals["AUTHOR"], vals["ALBUM_ARTIST"], vals["ALBUMARTIST"]),
+		AlbumArtist:   firstNonEmpty(vals["ALBUM_ARTIST"], vals["ALBUMARTIST"]),
+		Title:         firstNonEmpty(vals["TITLE"], vals["ALBUM"]),
+		Album:         firstNonEmpty(vals["ALBUM"], vals["TITLE"]),
 		Subtitle:      vals[tagSubtitle],
 		Series:        vals[tagSeries],
 		SeriesIndex:   firstNonEmpty(vals[tagSeriesPart], vals["PART"], vals["SERIES_PART"]),
 		Narrator:      firstNonEmpty(vals[tagNarrator], vals["COMPOSER"]),
-		Year:          parseYearPtr(0, firstNonEmpty(vals["DATE"], vals["YEAR"])),
+		Year:          parseYearPtr(0, firstNonEmpty(vals["DATE"], vals["YEAR"], vals["RELEASETIME"])),
 		Genre:         vals["GENRE"],
 		Publisher:     vals["PUBLISHER"],
 		Language:      vals[tagLanguage],
 		AudibleASIN:   firstNonEmpty(vals[tagAudibleASIN], vals["ASIN"]),
 		AudibleLocale: vals[tagAudibleLocale],
-		Comment:       vals["COMMENT"],
+		Comment:       firstNonEmpty(vals["COMMENT"], vals["DESCRIPTION"], vals["SYNOPSIS"]),
 	}
 }
 

@@ -74,22 +74,32 @@ func (p *Pipeline) ScanIncoming(ctx context.Context, onProgress func(pct float64
 		fileMtime := statInfo.ModTime().Unix()
 		relPath := p.relativePath(cand.Path)
 
-		// Fast path: unchanged file already tracked in Incoming -> preserve staged edits.
-		if prev, ok := byRelPath[relPath]; ok && prev.FileSize == fileSize && prev.FileMtime == fileMtime {
+		// Fast path: unchanged file already tracked in Incoming with probed audio stream info.
+		if prev, ok := byRelPath[relPath]; ok &&
+			prev.FileSize == fileSize &&
+			prev.FileMtime == fileMtime &&
+			prev.BitrateKbps > 0 &&
+			prev.Channels > 0 {
 			seenIDs[prev.ForgeID] = struct{}{}
 			summary.Unchanged++
 			reportStepProgress(onProgress, 15, 90, i+1, len(scanRes.Candidates))
 			continue
 		}
 
-		var totalDur float64
-		probeFailed := false
-		for _, f := range cand.Files {
+		var (
+			totalDur    float64
+			primaryInfo media.AudioInfo
+			probeFailed bool
+		)
+		for idx, f := range cand.Files {
 			info, err := media.Probe(ctx, f)
 			if err != nil {
 				summary.Warnings = append(summary.Warnings, fmt.Sprintf("probe %s: %v", filepath.Base(f), err))
 				probeFailed = true
 				break
+			}
+			if idx == 0 {
+				primaryInfo = info
 			}
 			totalDur += info.DurationSec
 		}
@@ -126,6 +136,8 @@ func (p *Pipeline) ScanIncoming(ctx context.Context, onProgress func(pct float64
 			existingBook.Fingerprint = fp
 			existingBook.RelativePath = relPath
 			existingBook.DurationSec = totalDur
+			existingBook.BitrateKbps = primaryInfo.BitrateKbps()
+			existingBook.Channels = primaryInfo.Channels
 			existingBook.Format = strings.TrimPrefix(strings.ToLower(filepath.Ext(primaryFile)), ".")
 			existingBook.FileSize = fileSize
 			existingBook.FileMtime = fileMtime
@@ -144,6 +156,8 @@ func (p *Pipeline) ScanIncoming(ctx context.Context, onProgress func(pct float64
 				RelativePath: relPath,
 				Disposition:  store.DispositionIncoming,
 				DurationSec:  totalDur,
+				BitrateKbps:  primaryInfo.BitrateKbps(),
+				Channels:     primaryInfo.Channels,
 				Format:       strings.TrimPrefix(strings.ToLower(filepath.Ext(primaryFile)), "."),
 				TagStamped:   tagStamped,
 				FileSize:     fileSize,

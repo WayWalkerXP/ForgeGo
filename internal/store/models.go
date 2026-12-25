@@ -42,6 +42,8 @@ type Book struct {
 	Language        string
 	Comment         string
 	DurationSec     float64
+	BitrateKbps     int
+	Channels        int
 	Format          string
 	AudibleASIN     string
 	IncludeInRun    bool
@@ -61,6 +63,8 @@ type BookFilter struct {
 	Disposition  Disposition
 	Dispositions []Disposition
 	Search       string
+	SortBy       string
+	SortDir      string // "asc" or "desc"
 	Limit        int
 	Offset       int
 }

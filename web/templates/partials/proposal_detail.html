@@ -34,13 +34,23 @@
       {{range .Fields}}
       <tr class="{{if .Changed}}diff-changed{{end}}">
         <td><strong>{{.Label}}</strong></td>
-        <td class="{{if .Changed}}diff-old{{else}}muted{{end}}">{{if .Current}}{{.Current}}{{else}}<em>(empty)</em>{{end}}</td>
+        <td class="{{if .Changed}}diff-old{{else}}muted{{end}}">
+          {{if eq .Key "comment"}}
+            <div class="comment-current">{{if .Current}}{{.Current}}{{else}}<em>(empty)</em>{{end}}</div>
+          {{else}}
+            {{if .Current}}{{.Current}}{{else}}<em>(empty)</em>{{end}}
+          {{end}}
+        </td>
         <td>
-          <input type="text"
-                 name="{{.Key}}"
-                 value="{{.Proposed}}"
-                 class="{{if .Changed}}diff-new{{end}}"
-                 style="width: 100%;">
+          {{if eq .Key "comment"}}
+            <textarea name="{{.Key}}" rows="6" class="comment-textarea {{if .Changed}}diff-new{{end}}">{{.Proposed}}</textarea>
+          {{else}}
+            <input type="text"
+                   name="{{.Key}}"
+                   value="{{.Proposed}}"
+                   class="{{if .Changed}}diff-new{{end}}"
+                   style="width: 100%;">
+          {{end}}
         </td>
       </tr>
       {{end}}

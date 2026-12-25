@@ -312,8 +312,9 @@ table.dense tbody td {
 .col-status { width: 112px; }
 .col-author { width: 17%; }
 .col-title { width: 24%; color: var(--fg0); }
-.col-series { width: 18%; color: var(--aqua); }
-.col-fmt { width: 54px; text-transform: uppercase; color: var(--fg4); }
+.col-series { width: 14%; color: var(--aqua); }
+.col-fmt { width: 46px; text-transform: uppercase; color: var(--fg4); }
+.col-audio { width: 56px; color: var(--fg4); text-align: right; }
 .col-dur { width: 72px; color: var(--fg4); text-align: right; }
 .col-asin { width: 96px; color: var(--purple); }
 .col-actions { width: 130px; text-align: right; }
@@ -420,13 +421,19 @@ table.dense tbody td {
   display: inline-block;
   vertical-align: middle;
   margin-right: 6px;
+  overflow: hidden;
+  border-radius: 2px;
 }
 
 .progress-fill {
+  display: block;
   height: 100%;
   background: var(--aqua);
   transition: width 150ms linear;
 }
+
+.progress-fill.is-done { background: var(--green); }
+.progress-fill.is-failed { background: var(--red); }
 
 /* Jobs + History Split Vertical */
 .stack-pane {
@@ -523,8 +530,27 @@ table.dense tbody td {
 .notice-err { border-color: var(--red); color: var(--red); }
 .notice-warn { border-color: var(--yellow); color: var(--yellow); }
 
-.col-ready { width: 42px; text-align: center; }
+.col-ready { width: 46px; text-align: center; }
 .col-actions-wide { width: 178px; text-align: right; white-space: nowrap; }
+
+table.dense thead th.sortable {
+  cursor: pointer;
+  user-select: none;
+}
+
+table.dense thead th.sortable:hover {
+  color: var(--fg0);
+  background: var(--bg1);
+}
+
+table.dense thead th.sortable.is-sorted {
+  color: var(--yellow);
+}
+
+.sort-ind {
+  font-size: 9px;
+  color: var(--yellow);
+}
 
 .btn-ready {
   width: 22px;
@@ -542,6 +568,29 @@ table.dense tbody td {
 .btn-ready:hover:not(:disabled) { border-color: var(--green); color: var(--green); }
 .btn-ready.is-on { background: var(--green-dim); border-color: var(--green); color: var(--bg-hard); }
 .btn-ready:disabled { opacity: 0.35; cursor: not-allowed; }
+
+.btn.btn-busy,
+.btn.btn-busy:disabled {
+  background: var(--blue);
+  border-color: var(--blue);
+  color: var(--bg-hard);
+  font-weight: 700;
+  opacity: 1;
+  cursor: wait;
+  pointer-events: none;
+  animation: forge-pulse 1.2s ease-in-out infinite;
+}
+
+.modal-saving-hint {
+  font-size: 11px;
+  color: var(--yellow);
+  font-style: italic;
+}
+
+@keyframes forge-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.65; }
+}
 
 /* Modal Overlay (Book Editor & Audible Lookup/Compare) */
 .modal-backdrop {
@@ -646,6 +695,21 @@ table.dense tbody td {
   overflow-y: auto;
   white-space: pre-wrap;
   line-height: 1.4;
+}
+
+.cover-stack {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.cover-res {
+  font-size: 10px;
+  color: var(--fg4);
+  margin-top: 3px;
+  min-height: 14px;
+  text-align: center;
 }
 
 .cover-box {
@@ -788,4 +852,13 @@ table.dense tbody td {
   flex-direction: column;
   gap: 6px;
   max-width: 420px;
+  transition: opacity 300ms ease;
+}
+
+#toast-area.toast-fade {
+  opacity: 0;
+}
+
+#toast-area .notice {
+  cursor: pointer;
 }

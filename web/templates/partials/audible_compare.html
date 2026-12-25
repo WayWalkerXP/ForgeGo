@@ -22,6 +22,8 @@
 {{end}}
 
 <form id="audible-compare-form"
+      data-save-form="true"
+      data-is-library="{{if .IsLibrary}}true{{else}}false{{end}}"
       hx-post="/ui/books/{{.Book.ForgeID}}/metadata"
       hx-target="#modal-root"
       hx-swap="innerHTML">
@@ -33,13 +35,17 @@
   <div class="compare-covers">
     <div class="compare-cover-col">
       <div class="compare-col-title">CURRENT METADATA &amp; COVER</div>
-      <div style="display:flex;gap:12px;align-items:center;">
-        <div class="cover-box cover-box-sm">
-          <img src="/api/books/{{.Book.ForgeID}}/cover"
-               alt="Current cover"
-               class="cover-img"
-               onerror="this.style.display='none'; this.nextElementSibling.style.display='flex';">
-          <div class="cover-placeholder" style="display:none;">No Cover</div>
+      <div style="display:flex;gap:12px;align-items:flex-start;">
+        <div class="cover-stack">
+          <div class="cover-box cover-box-sm">
+            <img src="/api/books/{{.Book.ForgeID}}/cover"
+                 alt="Current cover"
+                 class="cover-img"
+                 onload="if (this.naturalWidth > 0) this.closest('.cover-stack').querySelector('.cover-res').textContent = this.naturalWidth + '×' + this.naturalHeight;"
+                 onerror="this.style.display='none'; this.nextElementSibling.style.display='flex'; this.closest('.cover-stack').querySelector('.cover-res').textContent = '';">
+            <div class="cover-placeholder" style="display:none;">No Cover</div>
+          </div>
+          <div class="cover-res"></div>
         </div>
         <div style="font-size:11px;">
           <div>Local Runtime: <strong>{{.LocalRuntime}}</strong></div>
@@ -54,13 +60,21 @@
         AUDIBLE MATCH ({{.CandidateASIN}})
         <span class="{{.ConfidenceClass}}" style="margin-left:6px;">{{printf "%.0f%%" .ConfidencePct}}</span>
       </div>
-      <div style="display:flex;gap:12px;align-items:center;">
-        <div class="cover-box cover-box-sm">
-          {{if .AudibleCoverURL}}
-            <img src="{{.AudibleCoverURL}}" alt="Audible cover" class="cover-img">
-          {{else}}
-            <div class="cover-placeholder">No Cover</div>
-          {{end}}
+      <div style="display:flex;gap:12px;align-items:flex-start;">
+        <div class="cover-stack">
+          <div class="cover-box cover-box-sm">
+            {{if .AudibleCoverURL}}
+              <img src="{{.AudibleCoverURL}}"
+                   alt="Audible cover"
+                   class="cover-img"
+                   onload="if (this.naturalWidth > 0) this.closest('.cover-stack').querySelector('.cover-res').textContent = this.naturalWidth + '×' + this.naturalHeight;"
+                   onerror="this.style.display='none'; this.nextElementSibling.style.display='flex'; this.closest('.cover-stack').querySelector('.cover-res').textContent = '';">
+              <div class="cover-placeholder" style="display:none;">No Cover</div>
+            {{else}}
+              <div class="cover-placeholder">No Cover</div>
+            {{end}}
+          </div>
+          <div class="cover-res"></div>
         </div>
         <div style="font-size:11px;">
           <div>Audible Runtime: <strong>{{.AudibleRuntime}}</strong></div>
@@ -113,17 +127,20 @@
   </table>
 
   <div class="modal-footer">
-    <button type="button" class="btn"
-            hx-get="/ui/books/{{.Book.ForgeID}}/modal?tab={{.Tab}}&amp;mode=audible"
-            hx-target="#modal-root"
-            hx-swap="innerHTML">← Back to Audible Search</button>
+    <div style="display:flex;align-items:center;gap:10px;">
+      <button type="button" class="btn"
+              hx-get="/ui/books/{{.Book.ForgeID}}/modal?tab={{.Tab}}&amp;mode=audible"
+              hx-target="#modal-root"
+              hx-swap="innerHTML">← Back to Audible Search</button>
+      <span class="modal-saving-hint" aria-live="polite"></span>
+    </div>
     <div style="display:flex;gap:8px;">
       <button type="button" class="btn" onclick="forgeCloseModal()">Cancel</button>
       {{if .IsLibrary}}
-        <button type="submit" class="btn btn-warn">Save &amp; Write Tags</button>
+        <button type="submit" class="btn btn-warn" data-busy-label="Saving…">Save &amp; Write Tags</button>
       {{else}}
-        <button type="submit" class="btn">Save (Staged)</button>
-        <button type="submit" name="mark_ready" value="true" class="btn btn-ok">Save &amp; Mark Ready</button>
+        <button type="submit" class="btn" data-busy-label="Saving…">Save (Staged)</button>
+        <button type="submit" name="mark_ready" value="true" class="btn btn-ok" data-busy-label="Saving…">Save &amp; Mark Ready</button>
       {{end}}
     </div>
   </div>

@@ -1,7 +1,7 @@
 {{define "jobs_rows"}}
 {{if not .}}
 <tr>
-  <td colspan="8" class="empty-state">No jobs recorded yet.</td>
+  <td colspan="9" class="empty-state">No jobs recorded yet.</td>
 </tr>
 {{else}}
 {{range .}}
@@ -11,8 +11,18 @@
   <td><span class="badge badge-{{.Status}}">{{.Status}}</span></td>
   <td class="muted"{{if .ForgeID}} title="{{.ForgeID}}"{{end}}>{{.ShortForgeID}}</td>
   <td>
-    <span class="progress-track"><span class="progress-fill" style="width: {{printf "%.0f" .ProgressPct}}%;"></span></span>
+    <span class="progress-track"><span class="progress-fill is-{{.Status}}" style="width: {{printf "%.0f" .ProgressPct}}%;"></span></span>
     <span>{{printf "%.0f%%" .ProgressPct}}</span>
+    {{if .JobProgressNote}}<span class="muted" style="margin-left:3px;">{{.JobProgressNote}}</span>{{end}}
+  </td>
+  <td{{if .BookLabel}} title="{{.BookLabel}}"{{end}}>
+    {{if .HasBookProgress}}
+      <span class="progress-track"><span class="progress-fill" style="width: {{printf "%.0f" .BookProgressPct}}%;"></span></span>
+      <span>{{printf "%.0f%%" .BookProgressPct}}</span>
+      {{if .BookLabel}}<span class="muted" style="margin-left:4px;">{{.BookLabel}}</span>{{end}}
+    {{else}}
+      <span class="muted">—</span>
+    {{end}}
   </td>
   <td style="color: var(--red);" title="{{.ErrorText}}">{{.ErrorText}}</td>
   <td class="muted">{{.StartedDisplay}}</td>

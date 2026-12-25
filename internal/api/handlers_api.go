@@ -12,7 +12,6 @@ import (
 
 	"github.com/waywalkerxp/forgego/internal/ai"
 	"github.com/waywalkerxp/forgego/internal/jobs"
-	"github.com/waywalkerxp/forgego/internal/media"
 	"github.com/waywalkerxp/forgego/internal/pipeline"
 	"github.com/waywalkerxp/forgego/internal/store"
 	"github.com/waywalkerxp/forgego/internal/version"
@@ -46,6 +45,8 @@ func (s *Server) handleListBooksAPI(w http.ResponseWriter, r *http.Request) {
 	filter := store.BookFilter{
 		Disposition: disp,
 		Search:      r.URL.Query().Get("q"),
+		SortBy:      r.URL.Query().Get("sort"),
+		SortDir:     r.URL.Query().Get("dir"),
 		Limit:       parseIntQuery(r, "limit", 200),
 		Offset:      parseIntQuery(r, "offset", 0),
 	}
@@ -318,12 +319,19 @@ func (s *Server) enqueuePipelineRun(ctx context.Context, skipSettle bool, requir
 	job, _, err := s.runner.Submit(ctx, jobs.SubmitRequest{
 		Type: store.JobTypeConvert,
 		Fn: func(runCtx context.Context, report jobs.ProgressReporter) error {
-			report(5)
+			report(1)
 			_, err := s.pipeline.Run(runCtx, pipeline.RunOptions{
 				SkipSettle:   skipSettle,
 				RequireReady: requireReady,
-				OnProgress: func(p media.Progress) {
-					report(p.Percent)
+				OnBookProgress: func(bp pipeline.BookProgress) {
+					jobs.ReportItemProgress(runCtx, jobs.ItemProgress{
+						BookIndex: bp.BookIndex,
+						BookTotal: bp.BookTotal,
+						ForgeID:   bp.ForgeID,
+						BookTitle: bp.Title,
+						Percent:   bp.BookPercent,
+					})
+					report(bp.JobPercent)
 				},
 			})
 			if err != nil {

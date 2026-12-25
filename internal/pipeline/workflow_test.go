@@ -289,3 +289,125 @@ func TestPipeline_ScanIncomingAndGatedRun(t *testing.T) {
 	// Ensure mtime helper isn't unused if we ever check timestamps.
 	_ = time.Second
 }
+
+func TestPipeline_DowncodesHighBitrateStereoM4BAutomatically(t *testing.T) {
+	t.Parallel()
+	if _, err := exec.LookPath("ffmpeg"); err != nil {
+		t.Skip("ffmpeg not available")
+	}
+
+	ctx := context.Background()
+	base := t.TempDir()
+	inDir := filepath.Join(base, "incoming")
+	outDir := filepath.Join(base, "output")
+	archDir := filepath.Join(base, "archive")
+	libDir := filepath.Join(base, "library")
+	stateDir := filepath.Join(base, "state")
+	for _, d := range []string{inDir, outDir, archDir, libDir, stateDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", d, err)
+		}
+	}
+
+	// Create a 128k stereo M4B (just like Kraken Rider Z at 126/2).
+	srcPath := filepath.Join(inDir, "stereo_128k.m4b")
+	if out, err := exec.Command("ffmpeg",
+		"-y", "-v", "error",
+		"-f", "lavfi", "-i", "sine=frequency=440:sample_rate=44100:duration=2",
+		"-ac", "2",
+		"-c:a", "aac",
+		"-b:a", "128k",
+		"-f", "ipod",
+		srcPath,
+	).CombinedOutput(); err != nil {
+		t.Fatalf("ffmpeg creating stereo M4B: %v (%s)", err, string(out))
+	}
+	strPtr := func(s string) *string { return &s }
+	if _, _, err := media.WriteTags(ctx, srcPath, media.TagPatch{
+		Author: strPtr("David Estes"),
+		Title:  strPtr("Kraken Rider Z"),
+		Album:  strPtr("Kraken Rider Z"),
+	}, true); err != nil {
+		t.Fatalf("WriteTags: %v", err)
+	}
+
+	st, err := store.Open(ctx, filepath.Join(stateDir, "forge.sqlite3"))
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	defer st.Close()
+
+	cfg := config.Config{
+		Paths: config.PathsConfig{
+			IncomingDir: inDir,
+			OutputDir:   outDir,
+			ArchiveDir:  archDir,
+			LibraryDir:  libDir,
+			StateDir:    stateDir,
+		},
+		Naming: config.NamingConfig{
+			ShelfTemplate:    config.DefaultShelfTemplate,
+			FilenameTemplate: config.DefaultFilenameTemplate,
+		},
+		Encoding: config.EncodingConfig{
+			MaxBitrateKbps: 64,
+			PreferredCodec: "aac",
+			FallbackCodec:  "aac",
+		},
+		Safety: config.SafetyConfig{SafeTagWrites: true},
+		AI:     config.AIConfig{AutoApplyThreshold: 0.90},
+	}
+	p := pipeline.New(cfg, st, nil)
+
+	if _, err := p.ScanIncoming(ctx, nil); err != nil {
+		t.Fatalf("ScanIncoming: %v", err)
+	}
+	books, _ := st.ListBooks(ctx, store.BookFilter{Disposition: store.DispositionIncoming})
+	if len(books) != 1 {
+		t.Fatalf("expected 1 incoming book, got %d", len(books))
+	}
+	if _, err := st.SetBookIncludeInRun(ctx, books[0].ForgeID, true); err != nil {
+		t.Fatalf("SetBookIncludeInRun: %v", err)
+	}
+
+	// Run with default automatic EncodeMode ("") — must downcode 128k/2 -> 64k/1!
+	runRes, err := p.Run(ctx, pipeline.RunOptions{SkipSettle: true, RequireReady: true})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if len(runRes.Results) != 1 {
+		t.Fatalf("expected 1 processed book, got %+v", runRes)
+	}
+	r := runRes.Results[0]
+	if r.Err != nil {
+		t.Fatalf("book run error: %v", r.Err)
+	}
+	if !r.Converted {
+		t.Fatalf("expected 128k stereo M4B to be downcoded (Converted=true), got false")
+	}
+	if !r.Shelved {
+		t.Fatalf("expected book to be shelved")
+	}
+	if r.ArchivePath == "" {
+		t.Errorf("expected original 128k stereo M4B to be archived")
+	}
+
+	info, err := media.Probe(ctx, r.FinalPath)
+	if err != nil {
+		t.Fatalf("Probe final shelved M4B: %v", err)
+	}
+	if info.Channels != 1 {
+		t.Errorf("final channels = %d, want 1 (mono)", info.Channels)
+	}
+	if info.NormalizedBitrateKbps() > 72 {
+		t.Errorf("final bitrate = %d kbps, want ~64 kbps", info.BitrateKbps())
+	}
+
+	updated, err := st.GetBook(ctx, books[0].ForgeID)
+	if err != nil {
+		t.Fatalf("GetBook after run: %v", err)
+	}
+	if updated.Channels != 1 || updated.BitrateKbps > 72 {
+		t.Errorf("DB stream info = %d/%d, want ~64/1", updated.BitrateKbps, updated.Channels)
+	}
+}

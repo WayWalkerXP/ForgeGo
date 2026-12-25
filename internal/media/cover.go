@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -26,23 +27,23 @@ const maxCoverDownloadBytes = 8 << 20 // 8 MiB
 
 // ExtractCover returns the embedded front cover image bytes and MIME type from audioPath.
 // Returns ErrNoCover when no embedded artwork is present.
-func ExtractCover(_ context.Context, audioPath string) ([]byte, string, error) {
+func ExtractCover(ctx context.Context, audioPath string) ([]byte, string, error) {
 	switch extKind(audioPath) {
 	case "mp4":
 		f, err := mp4tag.Open(audioPath)
-		if err != nil {
-			return nil, "", fmt.Errorf("opening MP4 %q for cover: %w", audioPath, err)
+		if err == nil {
+			defer f.Close()
+			t, readErr := f.Read()
+			if readErr == nil {
+				if t == nil || len(t.Pictures) == 0 || len(t.Pictures[0].Data) == 0 {
+					return nil, "", ErrNoCover
+				}
+				data := t.Pictures[0].Data
+				return data, detectImageMIME(data, t.Pictures[0].Format), nil
+			}
 		}
-		defer f.Close()
-		t, err := f.Read()
-		if err != nil {
-			return nil, "", fmt.Errorf("reading MP4 cover %q: %w", audioPath, err)
-		}
-		if t == nil || len(t.Pictures) == 0 || len(t.Pictures[0].Data) == 0 {
-			return nil, "", ErrNoCover
-		}
-		data := t.Pictures[0].Data
-		return data, detectImageMIME(data, t.Pictures[0].Format), nil
+		// Fallback to ffmpeg stream copy for co64 / non-standard MP4 containers.
+		return extractCoverFFmpeg(ctx, audioPath)
 
 	case "mp3":
 		tag, err := id3v2.Open(audioPath, id3v2.Options{Parse: true})
@@ -114,7 +115,7 @@ func readFolderCover(dir string) ([]byte, string, bool) {
 }
 
 // EmbedCover writes cover image bytes into an M4B/MP4 or MP3 audio file safely.
-func EmbedCover(_ context.Context, audioPath string, imgData []byte, safe bool) error {
+func EmbedCover(ctx context.Context, audioPath string, imgData []byte, safe bool) error {
 	if len(imgData) == 0 {
 		return fmt.Errorf("empty cover image data")
 	}
@@ -129,7 +130,7 @@ func EmbedCover(_ context.Context, audioPath string, imgData []byte, safe bool) 
 
 	switch extKind(audioPath) {
 	case "mp4":
-		return identity.SafeModifyFile(
+		err := identity.SafeModifyFile(
 			audioPath,
 			safe,
 			func(p string) error {
@@ -146,10 +147,16 @@ func EmbedCover(_ context.Context, audioPath string, imgData []byte, safe bool) 
 				}, []string{"allpictures"})
 			},
 			func(p string) error {
-				_, err := readMP4Tags(p)
+				_, err := readMP4TagsNative(p)
 				return err
 			},
 		)
+		if err != nil {
+			if ffErr := embedCoverFFmpeg(ctx, audioPath, imgData, mime); ffErr == nil {
+				return nil
+			}
+		}
+		return err
 
 	case "mp3":
 		return identity.SafeModifyFile(
@@ -219,6 +226,94 @@ func DownloadCover(ctx context.Context, rawURL string, client *http.Client) ([]b
 		return nil, "", fmt.Errorf("cover URL did not return an image (got %q)", mime)
 	}
 	return data, mime, nil
+}
+
+func extractCoverFFmpeg(ctx context.Context, audioPath string) ([]byte, string, error) {
+	bin, err := RequireBinary("ffmpeg")
+	if err != nil {
+		return nil, "", ErrNoCover
+	}
+	cmd := exec.CommandContext(ctx, bin,
+		"-v", "error",
+		"-i", audioPath,
+		"-an",
+		"-map", "0:v:0",
+		"-frames:v", "1",
+		"-c:v", "copy",
+		"-f", "image2pipe",
+		"-",
+	)
+	out, err := cmd.Output()
+	if err != nil || len(out) == 0 {
+		return nil, "", ErrNoCover
+	}
+	return out, http.DetectContentType(out), nil
+}
+
+func embedCoverFFmpeg(ctx context.Context, audioPath string, imgData []byte, mime string) error {
+	bin, err := RequireBinary("ffmpeg")
+	if err != nil {
+		return err
+	}
+	origInfo, err := os.Stat(audioPath)
+	if err != nil {
+		return err
+	}
+	imgExt := ".jpg"
+	if mime == "image/png" {
+		imgExt = ".png"
+	}
+	imgFile, err := os.CreateTemp("", "forge-cover-*"+imgExt)
+	if err != nil {
+		return err
+	}
+	imgPath := imgFile.Name()
+	defer func() { _ = os.Remove(imgPath) }()
+	if _, err := imgFile.Write(imgData); err != nil {
+		_ = imgFile.Close()
+		return err
+	}
+	if err := imgFile.Close(); err != nil {
+		return err
+	}
+
+	dir := filepath.Dir(audioPath)
+	ext := filepath.Ext(audioPath)
+	tmpFile, err := os.CreateTemp(dir, "."+filepath.Base(audioPath)+".forge-tmp-*"+ext)
+	if err != nil {
+		return err
+	}
+	tmpPath := tmpFile.Name()
+	_ = tmpFile.Close()
+	cleanup := func() { _ = os.Remove(tmpPath) }
+
+	cmd := exec.CommandContext(ctx, bin,
+		"-y", "-v", "error",
+		"-i", audioPath,
+		"-i", imgPath,
+		"-map", "0:a",
+		"-map", "1:v:0",
+		"-map_metadata", "0",
+		"-map_chapters", "0",
+		"-c", "copy",
+		"-disposition:v:0", "attached_pic",
+		"-movflags", "+faststart+use_metadata_tags",
+		"-f", "ipod",
+		tmpPath,
+	)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		cleanup()
+		return fmt.Errorf("ffmpeg embedding cover: %w (%s)", err, strings.TrimSpace(string(out)))
+	}
+	if err := os.Chmod(tmpPath, origInfo.Mode().Perm()); err != nil {
+		cleanup()
+		return err
+	}
+	if err := os.Rename(tmpPath, audioPath); err != nil {
+		cleanup()
+		return err
+	}
+	return nil
 }
 
 func detectImageMIME(data []byte, format mp4tag.ImageType) string {

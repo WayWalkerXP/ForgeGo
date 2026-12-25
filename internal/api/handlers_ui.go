@@ -7,6 +7,7 @@ import (
 	"html/template"
 	"net/http"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -41,6 +42,7 @@ type bookRowVM struct {
 	FilenameHint    string
 	SeriesDisplay   string
 	Format          string
+	AudioDisplay    string
 	DurationDisplay string
 	AudibleASIN     string
 	IncludeInRun    bool
@@ -162,14 +164,18 @@ type proposalDetailVM struct {
 }
 
 type jobRowVM struct {
-	ID             int64
-	Type           string
-	Status         string
-	ForgeID        string
-	ShortForgeID   string
-	ProgressPct    float64
-	ErrorText      string
-	StartedDisplay string
+	ID              int64
+	Type            string
+	Status          string
+	ForgeID         string
+	ShortForgeID    string
+	ProgressPct     float64
+	JobProgressNote string
+	HasBookProgress bool
+	BookProgressPct float64
+	BookLabel       string
+	ErrorText       string
+	StartedDisplay  string
 }
 
 type operationRowVM struct {
@@ -192,9 +198,12 @@ type pageVM struct {
 	Search           string
 	Disposition      string
 	StatusFilter     string
+	SortBy           string
+	SortDir          string
 	Books            []bookRowVM
 	ShownCount       int
 	TotalTabCount    int
+	CountSummary     string
 	Proposals        []proposalItemVM
 	SelectedProposal *proposalDetailVM
 	Jobs             []jobRowVM
@@ -249,14 +258,18 @@ func (s *Server) loadNavCounts(ctx context.Context) navCounts {
 func (s *Server) handleIncomingPage(w http.ResponseWriter, r *http.Request) {
 	q := strings.TrimSpace(r.URL.Query().Get("q"))
 	statusFilter := strings.TrimSpace(r.URL.Query().Get("status"))
+	sortBy := strings.TrimSpace(r.URL.Query().Get("sort"))
+	sortDir := normalizeSortDir(r.URL.Query().Get("dir"))
 	counts := s.loadNavCounts(r.Context())
-	rows := s.queryIncomingRows(r.Context(), q, statusFilter)
+	rows := s.queryIncomingRows(r.Context(), q, statusFilter, sortBy, sortDir)
 	s.renderTemplate(w, "layout", pageVM{
 		Title:         "Incoming",
 		ActiveTab:     "incoming",
 		Counts:        counts,
 		Search:        q,
 		StatusFilter:  statusFilter,
+		SortBy:        sortBy,
+		SortDir:       sortDir,
 		Books:         rows,
 		ShownCount:    len(rows),
 		TotalTabCount: counts.IncomingBooks,
@@ -266,30 +279,48 @@ func (s *Server) handleIncomingPage(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleIncomingTableUI(w http.ResponseWriter, r *http.Request) {
 	q := strings.TrimSpace(r.URL.Query().Get("q"))
 	statusFilter := strings.TrimSpace(r.URL.Query().Get("status"))
-	s.renderTemplate(w, "incoming_rows", s.queryIncomingRows(r.Context(), q, statusFilter))
+	sortBy := strings.TrimSpace(r.URL.Query().Get("sort"))
+	sortDir := normalizeSortDir(r.URL.Query().Get("dir"))
+	s.renderTemplate(w, "incoming_rows", s.queryIncomingRows(r.Context(), q, statusFilter, sortBy, sortDir))
 }
 
 func (s *Server) handleLibraryPage(w http.ResponseWriter, r *http.Request) {
 	q := strings.TrimSpace(r.URL.Query().Get("q"))
 	disp := strings.TrimSpace(r.URL.Query().Get("disposition"))
+	sortBy := strings.TrimSpace(r.URL.Query().Get("sort"))
+	sortDir := normalizeSortDir(r.URL.Query().Get("dir"))
 	counts := s.loadNavCounts(r.Context())
-	rows := s.queryLibraryRows(r.Context(), q, disp)
+	rows, matched := s.queryLibraryRows(r.Context(), q, disp, sortBy, sortDir)
 	s.renderTemplate(w, "layout", pageVM{
 		Title:         "Library",
 		ActiveTab:     "library",
 		Counts:        counts,
 		Search:        q,
 		Disposition:   disp,
+		SortBy:        sortBy,
+		SortDir:       sortDir,
 		Books:         rows,
 		ShownCount:    len(rows),
 		TotalTabCount: counts.LibraryBooks,
+		CountSummary:  formatLibraryCountSummary(len(rows), matched, counts.LibraryBooks, q != "" || disp != ""),
 	})
 }
 
 func (s *Server) handleBooksTableUI(w http.ResponseWriter, r *http.Request) {
 	q := strings.TrimSpace(r.URL.Query().Get("q"))
 	disp := strings.TrimSpace(r.URL.Query().Get("disposition"))
-	s.renderTemplate(w, "books_rows", s.queryLibraryRows(r.Context(), q, disp))
+	sortBy := strings.TrimSpace(r.URL.Query().Get("sort"))
+	sortDir := normalizeSortDir(r.URL.Query().Get("dir"))
+	counts := s.loadNavCounts(r.Context())
+	rows, matched := s.queryLibraryRows(r.Context(), q, disp, sortBy, sortDir)
+	summary := formatLibraryCountSummary(len(rows), matched, counts.LibraryBooks, q != "" || disp != "")
+
+	if trig, err := json.Marshal(map[string]any{
+		"forgeLibraryCount": map[string]string{"text": summary},
+	}); err == nil {
+		w.Header().Set("HX-Trigger", string(trig))
+	}
+	s.renderTemplate(w, "books_rows", rows)
 }
 
 func (s *Server) handleBookModalUI(w http.ResponseWriter, r *http.Request) {
@@ -385,11 +416,12 @@ func (s *Server) handleSaveBookMetadataUI(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	msg := fmt.Sprintf("Saved staged metadata for %s", shortID(updated.ForgeID))
+	name := bookDisplayName(updated)
+	msg := fmt.Sprintf("Saved staged metadata for %q", name)
 	if op != nil {
-		msg = fmt.Sprintf("Saved & wrote tags for library book %s (op #%d)", shortID(updated.ForgeID), op.ID)
+		msg = fmt.Sprintf("Saved & wrote tags for %q (op #%d)", name, op.ID)
 	} else if updated.IncludeInRun {
-		msg = fmt.Sprintf("Saved metadata & marked %s ready for next run", shortID(updated.ForgeID))
+		msg = fmt.Sprintf("Saved metadata & marked %q ready for next run", name)
 	}
 
 	trigPayload, _ := json.Marshal(map[string]any{
@@ -421,11 +453,12 @@ func (s *Server) handleToggleBookReadyUI(w http.ResponseWriter, r *http.Request)
 		s.renderNotice(w, true, err.Error())
 		return
 	}
+	name := bookDisplayName(updated)
 	if updated.IncludeInRun {
-		s.renderNotice(w, false, fmt.Sprintf("Marked %s ready for next run", shortID(forgeID)))
+		s.renderNotice(w, false, fmt.Sprintf("Marked %q ready for next run", name))
 		return
 	}
-	s.renderNotice(w, false, fmt.Sprintf("Removed %s from next run", shortID(forgeID)))
+	s.renderNotice(w, false, fmt.Sprintf("Removed %q from next run", name))
 }
 
 func (s *Server) handleAudibleSearchUI(w http.ResponseWriter, r *http.Request) {
@@ -596,17 +629,25 @@ func (s *Server) handleCleanBookUI(w http.ResponseWriter, r *http.Request) {
 		s.renderNotice(w, true, "AI clean failed: "+err.Error())
 		return
 	}
-	s.renderNotice(w, false, fmt.Sprintf("Queued AI cleanup job #%d for %s", job.ID, shortID(forgeID)))
+	label := shortID(forgeID)
+	if b, getErr := s.store.GetBook(r.Context(), forgeID); getErr == nil {
+		label = fmt.Sprintf("%q", bookDisplayName(b))
+	}
+	s.renderNotice(w, false, fmt.Sprintf("Queued AI cleanup job #%d for %s", job.ID, label))
 }
 
 func (s *Server) handleDeleteBookUI(w http.ResponseWriter, r *http.Request) {
 	forgeID := strings.TrimSpace(r.PathValue("id"))
+	label := shortID(forgeID)
+	if b, getErr := s.store.GetBook(r.Context(), forgeID); getErr == nil {
+		label = fmt.Sprintf("%q", bookDisplayName(b))
+	}
 	if err := s.store.DeleteBook(r.Context(), forgeID); err != nil {
 		s.renderNotice(w, true, "Delete failed: "+err.Error())
 		return
 	}
 	s.bus.Publish(jobs.Event{Type: jobs.EventBookUpdated, ForgeID: forgeID})
-	s.renderNotice(w, false, fmt.Sprintf("Removed %s from database", shortID(forgeID)))
+	s.renderNotice(w, false, fmt.Sprintf("Removed %s from database", label))
 }
 
 func (s *Server) handleReviewPage(w http.ResponseWriter, r *http.Request) {
@@ -905,15 +946,17 @@ func (s *Server) handleLibrarySyncActionUI(w http.ResponseWriter, r *http.Reques
 
 // --- ViewModel builders ---
 
-func (s *Server) queryIncomingRows(ctx context.Context, search, statusFilter string) []bookRowVM {
+func (s *Server) queryIncomingRows(ctx context.Context, search, statusFilter, sortBy, sortDir string) []bookRowVM {
 	books, err := s.store.ListBooks(ctx, store.BookFilter{
 		Dispositions: []store.Disposition{
 			store.DispositionIncoming,
 			store.DispositionPendingReview,
 			store.DispositionQuarantined,
 		},
-		Search: search,
-		Limit:  500,
+		Search:  search,
+		SortBy:  sortBy,
+		SortDir: sortDir,
+		Limit:   500,
 	})
 	if err != nil {
 		return nil
@@ -930,22 +973,39 @@ func (s *Server) queryIncomingRows(ctx context.Context, search, statusFilter str
 		}
 		rows = append(rows, buildBookRowVM(b, inStatus, hasPending, false))
 	}
+
+	// Incoming status is computed from readiness/warnings/proposals, so sort it in Go when requested.
+	if strings.EqualFold(sortBy, "status") {
+		desc := strings.EqualFold(sortDir, "desc")
+		sort.SliceStable(rows, func(i, j int) bool {
+			if rows[i].StatusLabel == rows[j].StatusLabel {
+				return strings.ToLower(rows[i].Title) < strings.ToLower(rows[j].Title)
+			}
+			if desc {
+				return rows[i].StatusLabel > rows[j].StatusLabel
+			}
+			return rows[i].StatusLabel < rows[j].StatusLabel
+		})
+	}
 	return rows
 }
 
-func (s *Server) queryLibraryRows(ctx context.Context, search, disp string) []bookRowVM {
+func (s *Server) queryLibraryRows(ctx context.Context, search, disp, sortBy, sortDir string) ([]bookRowVM, int) {
 	filter := store.BookFilter{
-		Search: search,
-		Limit:  250,
+		Search:  search,
+		SortBy:  sortBy,
+		SortDir: sortDir,
+		Limit:   250,
 	}
 	if disp != "" {
 		filter.Disposition = store.Disposition(disp)
 	} else {
 		filter.Dispositions = []store.Disposition{store.DispositionShelved, store.DispositionMissing}
 	}
+	matchedCount, _ := s.store.CountBooks(ctx, filter)
 	books, err := s.store.ListBooks(ctx, filter)
 	if err != nil {
-		return nil
+		return nil, 0
 	}
 	pendingMap, _ := s.store.PendingProposalBookIDs(ctx)
 
@@ -954,7 +1014,30 @@ func (s *Server) queryLibraryRows(ctx context.Context, search, disp string) []bo
 		_, hasPending := pendingMap[b.ForgeID]
 		rows = append(rows, buildBookRowVM(b, string(b.Disposition), hasPending, true))
 	}
-	return rows
+	return rows, matchedCount
+}
+
+func normalizeSortDir(raw string) string {
+	if strings.EqualFold(strings.TrimSpace(raw), "desc") {
+		return "desc"
+	}
+	return "asc"
+}
+
+func formatLibraryCountSummary(shown, matched, total int, filtered bool) string {
+	if total == 0 {
+		return ""
+	}
+	if filtered {
+		if matched > shown {
+			return fmt.Sprintf("Showing %d of %d matches (%d total) - narrow search", shown, matched, total)
+		}
+		return fmt.Sprintf("Showing %d of %d books", matched, total)
+	}
+	if total > shown {
+		return fmt.Sprintf("Showing %d of %d - search to narrow", shown, total)
+	}
+	return fmt.Sprintf("Showing %d of %d books", shown, total)
 }
 
 func buildBookRowVM(b store.Book, status string, hasPending bool, isLibrary bool) bookRowVM {
@@ -988,6 +1071,7 @@ func buildBookRowVM(b store.Book, status string, hasPending bool, isLibrary bool
 		FilenameHint:    filepath.Base(b.RelativePath),
 		SeriesDisplay:   series,
 		Format:          b.Format,
+		AudioDisplay:    formatAudioStream(b.BitrateKbps, b.Channels),
 		DurationDisplay: formatDuration(b.DurationSec),
 		AudibleASIN:     b.AudibleASIN,
 		IncludeInRun:    b.IncludeInRun,
@@ -1101,6 +1185,7 @@ func (s *Server) loadProposalDetail(ctx context.Context, id int64) (proposalDeta
 		addField("genre", "Genre", book.Genre, parsed.Changes.Genre),
 		addField("publisher", "Publisher", book.Publisher, parsed.Changes.Publisher),
 		addField("language", "Language", book.Language, parsed.Changes.Language),
+		addField("comment", "Description / Comment", book.Comment, parsed.Changes.Comment),
 	}
 
 	var opID int64
@@ -1150,6 +1235,24 @@ func (s *Server) queryJobRows(ctx context.Context) []jobRowVM {
 			fullBook = *j.ForgeID
 			shortBook = shortID(*j.ForgeID)
 		}
+		var (
+			jobNote  string
+			hasBookP bool
+			bookPct  float64
+			bookLbl  string
+		)
+		if j.Status == store.JobStatusRunning && s.runner != nil {
+			if item, ok := s.runner.ItemProgress(j.ID); ok && item.BookTotal > 0 {
+				hasBookP = true
+				bookPct = item.Percent
+				bookLbl = item.BookTitle
+				jobNote = fmt.Sprintf("(%d/%d)", item.BookIndex, item.BookTotal)
+				if fullBook == "" && item.ForgeID != "" {
+					fullBook = item.ForgeID
+					shortBook = shortID(item.ForgeID)
+				}
+			}
+		}
 		errText := ""
 		if j.Error != nil {
 			errText = *j.Error
@@ -1159,14 +1262,18 @@ func (s *Server) queryJobRows(ctx context.Context) []jobRowVM {
 			started = j.StartedAt.UTC().Format("2006-01-02 15:04:05")
 		}
 		rows = append(rows, jobRowVM{
-			ID:             j.ID,
-			Type:           string(j.Type),
-			Status:         string(j.Status),
-			ForgeID:        fullBook,
-			ShortForgeID:   shortBook,
-			ProgressPct:    j.ProgressPct,
-			ErrorText:      errText,
-			StartedDisplay: started,
+			ID:              j.ID,
+			Type:            string(j.Type),
+			Status:          string(j.Status),
+			ForgeID:         fullBook,
+			ShortForgeID:    shortBook,
+			ProgressPct:     j.ProgressPct,
+			JobProgressNote: jobNote,
+			HasBookProgress: hasBookP,
+			BookProgressPct: bookPct,
+			BookLabel:       bookLbl,
+			ErrorText:       errText,
+			StartedDisplay:  started,
 		})
 	}
 	return rows
@@ -1227,6 +1334,7 @@ func proposedMetadataFromForm(r *http.Request) *ai.ProposedMetadata {
 		Publisher:   optStr("publisher"),
 		Language:    optStr("language"),
 		AudibleASIN: optStr("audible_asin"),
+		Comment:     optStr("comment"),
 	}
 	if rawYear := strings.TrimSpace(r.FormValue("year")); rawYear != "" {
 		if y, err := strconv.Atoi(rawYear); err == nil && y >= 1800 && y <= 2100 {
@@ -1238,6 +1346,16 @@ func proposedMetadataFromForm(r *http.Request) *ai.ProposedMetadata {
 
 func shortID(id string) string {
 	return identity.ShortID(id)
+}
+
+func bookDisplayName(b store.Book) string {
+	if t := strings.TrimSpace(b.Title); t != "" {
+		return t
+	}
+	if p := strings.TrimSpace(b.RelativePath); p != "" {
+		return filepath.Base(p)
+	}
+	return shortID(b.ForgeID)
 }
 
 func confidenceClass(c float64) string {
@@ -1262,4 +1380,17 @@ func formatDuration(sec float64) string {
 		return fmt.Sprintf("%dh%02dm", h, m)
 	}
 	return fmt.Sprintf("%dm%02ds", m, total%60)
+}
+
+func formatAudioStream(bitrateKbps, channels int) string {
+	if bitrateKbps <= 0 && channels <= 0 {
+		return "—"
+	}
+	if bitrateKbps > 0 && channels > 0 {
+		return fmt.Sprintf("%d/%d", bitrateKbps, channels)
+	}
+	if bitrateKbps > 0 {
+		return fmt.Sprintf("%d/—", bitrateKbps)
+	}
+	return fmt.Sprintf("—/%d", channels)
 }

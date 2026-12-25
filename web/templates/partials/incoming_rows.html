@@ -1,7 +1,7 @@
 {{define "incoming_rows"}}
 {{if not .}}
 <tr>
-  <td colspan="10" class="empty-state">No incoming books yet. Drop audiobooks in incoming_dir and click <strong>Scan Incoming</strong>.</td>
+  <td colspan="11" class="empty-state">No incoming books yet. Drop audiobooks in incoming_dir and click <strong>Scan Incoming</strong>.</td>
 </tr>
 {{else}}
 {{range .}}
@@ -28,6 +28,7 @@
   </td>
   <td class="col-series" title="{{.SeriesDisplay}}">{{.SeriesDisplay}}</td>
   <td class="col-fmt">{{.Format}}</td>
+  <td class="col-audio" title="Bitrate (kbps) / Channels">{{.AudioDisplay}}</td>
   <td class="col-dur">{{.DurationDisplay}}</td>
   <td class="col-asin">{{.AudibleASIN}}</td>
   <td class="col-actions-wide">
