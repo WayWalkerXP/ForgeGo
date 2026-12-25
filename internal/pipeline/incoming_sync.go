@@ -81,7 +81,13 @@ func (p *Pipeline) ScanIncoming(ctx context.Context, onProgress func(pct float64
 			prev.BitrateKbps > 0 &&
 			prev.Channels > 0 {
 			seenIDs[prev.ForgeID] = struct{}{}
-			summary.Unchanged++
+			if updatedDup, changed := p.reconcileIncomingDuplicate(ctx, prev); changed {
+				prev.DuplicateOf = updatedDup
+				_, _ = p.store.UpdateBook(ctx, prev)
+				summary.Updated++
+			} else {
+				summary.Unchanged++
+			}
 			reportStepProgress(onProgress, 15, 90, i+1, len(scanRes.Candidates))
 			continue
 		}
@@ -119,7 +125,7 @@ func (p *Pipeline) ScanIncoming(ctx context.Context, onProgress func(pct float64
 			continue
 		}
 
-		forgeID, tagStamped, err := p.resolveIncomingForgeID(ctx, cand, fp, byRelPath[relPath])
+		forgeID, tagStamped, dupOf, err := p.resolveIncomingForgeID(ctx, cand, fp, meta, byRelPath[relPath])
 		if err != nil {
 			summary.Warnings = append(summary.Warnings, fmt.Sprintf("resolve forge_id %s: %v", filepath.Base(cand.Path), err))
 			continue
@@ -128,10 +134,25 @@ func (p *Pipeline) ScanIncoming(ctx context.Context, onProgress func(pct float64
 		existingBook, getErr := p.store.GetBook(ctx, forgeID)
 		if getErr == nil {
 			if existingBook.Disposition == store.DispositionShelved {
-				// Already tracked in Library; leave it in Library and report warning.
-				summary.Warnings = append(summary.Warnings, fmt.Sprintf("incoming %s shares FORGE_ID with shelved book %s", filepath.Base(cand.Path), forgeID))
-				continue
+				// Keep the library book untouched and register this incoming file as a duplicate copy.
+				dupOf = existingBook.ForgeID
+				if prev := byRelPath[relPath]; prev.ForgeID != "" && prev.ForgeID != existingBook.ForgeID {
+					forgeID = prev.ForgeID
+					existingBook, getErr = p.store.GetBook(ctx, forgeID)
+				} else {
+					minted, mintErr := identity.NewForgeID()
+					if mintErr != nil {
+						summary.Warnings = append(summary.Warnings, fmt.Sprintf("mint duplicate id %s: %v", filepath.Base(cand.Path), mintErr))
+						continue
+					}
+					forgeID = minted
+					tagStamped = false
+					getErr = store.ErrNotFound
+				}
 			}
+		}
+
+		if getErr == nil {
 			seenIDs[forgeID] = struct{}{}
 			existingBook.Fingerprint = fp
 			existingBook.RelativePath = relPath
@@ -144,6 +165,11 @@ func (p *Pipeline) ScanIncoming(ctx context.Context, onProgress func(pct float64
 			existingBook.TagStamped = tagStamped
 			// Only backfill blank fields from tags so manual edits are never clobbered.
 			backfillBookMetadata(&existingBook, meta)
+			if dupOf != "" {
+				existingBook.DuplicateOf = dupOf
+			} else if resolvedDup, _ := p.reconcileIncomingDuplicate(ctx, existingBook); resolvedDup != existingBook.DuplicateOf {
+				existingBook.DuplicateOf = resolvedDup
+			}
 			if _, err := p.store.UpdateBook(ctx, existingBook); err != nil {
 				summary.Warnings = append(summary.Warnings, fmt.Sprintf("update %s: %v", filepath.Base(cand.Path), err))
 				continue
@@ -162,8 +188,14 @@ func (p *Pipeline) ScanIncoming(ctx context.Context, onProgress func(pct float64
 				TagStamped:   tagStamped,
 				FileSize:     fileSize,
 				FileMtime:    fileMtime,
+				DuplicateOf:  dupOf,
 			}
 			applyMetadataToBook(&book, meta)
+			if book.DuplicateOf == "" {
+				if dupBook, _, found := p.store.FindShelvedDuplicate(ctx, fp, book.AudibleASIN, book.Author, book.Title); found {
+					book.DuplicateOf = dupBook.ForgeID
+				}
+			}
 			if _, err := p.store.CreateBook(ctx, book); err != nil {
 				summary.Warnings = append(summary.Warnings, fmt.Sprintf("create %s: %v", filepath.Base(cand.Path), err))
 				continue
@@ -199,33 +231,84 @@ func (p *Pipeline) ScanIncoming(ctx context.Context, onProgress func(pct float64
 	return summary, nil
 }
 
-func (p *Pipeline) resolveIncomingForgeID(ctx context.Context, cand Candidate, fingerprint string, prevAtPath store.Book) (string, bool, error) {
+func (p *Pipeline) resolveIncomingForgeID(ctx context.Context, cand Candidate, fingerprint string, meta media.Metadata, prevAtPath store.Book) (string, bool, string, error) {
+	var dupOf string
+
+	// Check if an incoming book is already tracked at this exact relative path.
+	useIncomingID := func() (string, error) {
+		if prevAtPath.ForgeID != "" {
+			return prevAtPath.ForgeID, nil
+		}
+		return identity.NewForgeID()
+	}
+
 	// 1. Embedded FORGE_ID tag.
 	for _, f := range cand.Files {
 		if id, err := identity.ReadForgeID(ctx, f); err == nil && identity.IsValidForgeID(id) {
-			return id, true, nil
+			if existing, getErr := p.store.GetBook(ctx, id); getErr == nil && existing.Disposition == store.DispositionShelved {
+				dupOf = existing.ForgeID
+				inID, err := useIncomingID()
+				return inID, false, dupOf, err
+			}
+			return id, true, "", nil
 		}
 	}
 	// 2. Sidecar .forge_id in candidate folder.
 	if cand.IsFolder {
 		if id, err := identity.ReadSidecar(cand.Path); err == nil && identity.IsValidForgeID(id) {
-			return id, false, nil
+			if existing, getErr := p.store.GetBook(ctx, id); getErr == nil && existing.Disposition == store.DispositionShelved {
+				dupOf = existing.ForgeID
+				inID, err := useIncomingID()
+				return inID, false, dupOf, err
+			}
+			return id, false, "", nil
 		}
 	}
 	// 3. Existing incoming book tracked at this exact relative path.
 	if prevAtPath.ForgeID != "" {
-		return prevAtPath.ForgeID, prevAtPath.TagStamped, nil
+		if dupBook, _, found := p.store.FindShelvedDuplicate(ctx, fingerprint, meta.AudibleASIN, meta.EffectiveAuthor(), meta.EffectiveTitle()); found {
+			dupOf = dupBook.ForgeID
+		}
+		return prevAtPath.ForgeID, prevAtPath.TagStamped, dupOf, nil
 	}
-	// 4. Fingerprint match against an existing incoming book.
+	// 4. Fingerprint match against an existing tracked book.
 	if matches, err := p.store.FindBooksByFingerprint(ctx, fingerprint); err == nil && len(matches) > 0 {
-		return matches[0].ForgeID, matches[0].TagStamped, nil
+		for _, m := range matches {
+			if m.Disposition == store.DispositionShelved {
+				dupOf = m.ForgeID
+				inID, err := useIncomingID()
+				return inID, false, dupOf, err
+			}
+		}
+		return matches[0].ForgeID, matches[0].TagStamped, "", nil
 	}
-	// 5. Mint a fresh UUIDv7 (stored in SQLite; written to tags on run/edit).
+	// 5. Check ASIN or Author+Title match against shelved library books.
+	if dupBook, _, found := p.store.FindShelvedDuplicate(ctx, fingerprint, meta.AudibleASIN, meta.EffectiveAuthor(), meta.EffectiveTitle()); found {
+		dupOf = dupBook.ForgeID
+	}
+	// 6. Mint a fresh UUIDv7 (stored in SQLite; written to tags on run/edit).
 	id, err := identity.NewForgeID()
 	if err != nil {
-		return "", false, err
+		return "", false, "", err
 	}
-	return id, false, nil
+	return id, false, dupOf, nil
+}
+
+func (p *Pipeline) reconcileIncomingDuplicate(ctx context.Context, b store.Book) (string, bool) {
+	if b.DuplicateOf != "" {
+		if target, err := p.store.GetBook(ctx, b.DuplicateOf); err == nil && target.Disposition == store.DispositionShelved {
+			return b.DuplicateOf, false
+		}
+		// Previously linked library book was removed or marked missing -> check if another exists, else clear.
+		if dupBook, _, found := p.store.FindShelvedDuplicate(ctx, b.Fingerprint, b.AudibleASIN, b.Author, b.Title); found {
+			return dupBook.ForgeID, dupBook.ForgeID != b.DuplicateOf
+		}
+		return "", true
+	}
+	if dupBook, _, found := p.store.FindShelvedDuplicate(ctx, b.Fingerprint, b.AudibleASIN, b.Author, b.Title); found {
+		return dupBook.ForgeID, true
+	}
+	return "", false
 }
 
 func backfillBookMetadata(book *store.Book, meta media.Metadata) {

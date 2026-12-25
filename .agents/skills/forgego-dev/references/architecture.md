@@ -1,0 +1,93 @@
+# ForgeGo Architecture & Reference
+
+## Package Map
+
+| Path | Responsibility |
+| :--- | :--- |
+| `cmd/forge/` | Cobra CLI entrypoints: `root.go` (`--version`/`-v`), `serve.go`, `tui.go`, `cli.go`, `run.go`, `version.go`. |
+| `internal/version/` | `Release`, monotonic `Build`, ldflags/VCS `Commit` & `BuildTime`, `Short()` (`0.1-b<N>`), `Full()`. |
+| `internal/config/` | Viper config loading, defaults, env bindings (`FORGE_*`), and path/provider validation. |
+| `internal/identity/` | UUIDv7 generation, `ShortID` (`~last8`), `.forge_id` atomic sidecar (`sidecar.go`), audio fingerprints, tag/safeio helpers. |
+| `internal/store/` | Pure-Go SQLite WAL (`modernc.org/sqlite`), embedded SQL migrations (`migrations/0001`–`0005`), books/jobs/proposals/operations/artifacts/prompts/audible_cache repositories. |
+| `internal/media/` | `ffprobe` inspection (`probe.go`), transcode/downcode rules (`rules.go`), M4B conversion with chapter preservation (`convert.go`), cover extraction/download/embedding (`cover.go`), tag I/O (`tags.go`), and pure-Go ISO-BMFF `stco`/`co64` rewriter (`mp4atoms.go`). |
+| `internal/pipeline/` | Incoming scanner (`incoming_sync.go`), on-demand bounded-concurrency library sync (`library_sync.go`), hard run/shelving gates (`gate.go`), folder/file discovery (`scan.go`), settle checks (`settle.go`), ABS naming (`naming.go`), shelving & `.forge_id` writes (`shelve.go`), duplicate resolution & batch runner (`pipeline.go`), archive/operations rollback (`archive.go`, `operations.go`). |
+| `internal/audible/` | Regional Audible catalog client (`client.go`, `regions.go`) with SQLite cache, confidence scoring, fuzzy runtime variance check, and ASIN-first unattended fallback (`score.go`). |
+| `internal/ai/` | OpenAI-compatible local/cloud & Gemini adapters (`openai.go`, `gemini.go`), prompt policy (`prompt.go`), strict proposal validator (`validate.go` — supports `comment` up to 4000 chars), and `Service` (`service.go`). |
+| `internal/jobs/` | Worker pool (`pool.go`) with monotonic job progress + per-item `ReportItemProgress`, SSE `EventBus` (`events.go`), and cron/interval `Scheduler` (`scheduler.go`). |
+| `internal/secrets/` | OS keyring (`go-keyring`) with encrypted/local file fallback in `state_dir`. |
+| `internal/api/` | `net/http` (Go 1.22+ pattern mux) REST API (`handlers_api.go`), book modal/Audible/duplicate handlers (`handlers_book_edit.go`), HTMX UI pages & fragments (`handlers_ui.go`), settings/prompts (`handlers_settings.go`), SSE (`sse.go`), and HTTP API client used by TUI/CLI (`client.go`). |
+| `internal/tui/` | Bubble Tea client talking to `forge serve` over HTTP + SSE: 4 tabs (`[1] Incoming`, `[2] Library`, `[3] Review`, `[4] Jobs`), `BR/CH` column, `m` toggle ready, `L` sync library. |
+| `web/` | `embed.go`, `static/` (`style.css`, `app.js`, `htmx.min.js`, `sse.js`), `templates/` (`layout.html`, `incoming.html`, `library.html`, `review.html`, `jobs.html`, `settings.html`, and `partials/*.html`). |
+
+## SQLite Schema & Migrations (`internal/store/migrations/`)
+
+Current schema version: **v5**.
+
+1. `0001_initial.sql`: `books`, `book_artifacts`, `operations_log`, `ai_proposals`, `jobs`, `conflicts`.
+2. `0002_audible_and_prompts.sql`: `audible_cache`, `prompt_versions`.
+3. `0003_incoming_library_workflow.sql`: `missing` disposition, `library_sync` job type, extended metadata (`subtitle`, `genre`, `publisher`, `language`, `comment`), run gating (`include_in_run`, `match_confidence`, `runtime_warning`), fast sync (`tag_stamped`, `file_size`, `file_mtime`), cover staging (`cover_url`, `use_audible_cover`).
+4. `0004_audio_stream_info.sql`: `bitrate_kbps`, `channels` on `books`.
+5. `0005_duplicate_link.sql`: `duplicate_of` column + index on `books`.
+
+### Book Dispositions (`store.Disposition`)
+
+- `incoming` — staged in `incoming_dir`
+- `pending_review` — awaiting manual review
+- `shelved` — present in `library_dir`
+- `missing` — previously shelved, vanished on last `SyncLibrary`
+- `quarantined` — held due to error/conflict
+- `trashed` — discarded
+
+### Book Listing & Search (`internal/store/books.go`)
+
+- Search matches: `author`, `title`, `subtitle`, `series`, `narrator`,
+  `audible_asin`, `relative_path`, and `forge_id` (stripping a leading `~`).
+- Sorting uses a strict SQL allowlist (`buildBookOrderBy`); never interpolate
+  raw query parameters into `ORDER BY`.
+- `BookFilter` flags: `Disposition` / `Dispositions`, `Search`, `MissingASIN`,
+  `DuplicatesOnly`, `SortBy`, `SortDir`, `Limit`, `Offset`.
+
+## HTTP, API & HTMX Surface (`internal/api/server.go`)
+
+- **Web UI pages**:
+  - `GET /` (Incoming), `GET /library`, `GET /review`, `GET /jobs`, `GET /settings`
+- **REST API**:
+  - `GET /api/health`, `GET /api/events` (SSE)
+  - `GET /api/books`, `GET /api/books/{id}`, `GET /api/books/{id}/cover`
+  - `PUT /api/books/{id}/metadata`, `POST /api/books/{id}/ready`
+  - `POST /api/books/{id}/audible/search`, `POST /api/books/{id}/duplicate/resolve`
+  - `POST /api/books/{id}/clean`, `DELETE /api/books/{id}`
+  - `GET /api/proposals`, `GET /api/proposals/{id}`, `POST /api/proposals/{id}/{approve,reject}`
+  - `GET /api/jobs`, `POST /api/jobs/{id}/cancel`
+  - `POST /api/pipeline/{scan,run}`, `POST /api/library/sync`
+  - `GET /api/operations`, `POST /api/operations/{id}/revert`
+  - `GET/PUT /api/settings`, `POST /api/settings/models`, `GET/POST /api/prompts`
+- **HTMX fragments**:
+  - `/ui/incoming/table`, `/ui/books/table`
+  - `/ui/books/{id}/{modal,metadata,ready,audible/search,audible/compare,duplicate,duplicate/resolve,clean,delete}`
+  - `/ui/proposals/{list,{id},{id}/approve,{id}/reject,{id}/revert}`
+  - `/ui/jobs/{table,{id}/cancel}`, `/ui/operations/{table,{id}/revert}`
+  - `/ui/settings/{save,clear-key,models,prompt}`
+  - `/ui/actions/{scan,run,library-sync}`
+
+## Web UI Table Columns
+
+- Incoming & Library tables include the narrow `Br/Ch` column (`128/2`) between
+  `Fmt` and `Duration` (taking width from `Series`).
+- Column headers are clickable to sort ascending/descending across the full
+  SQLite dataset.
+- Jobs table shows separate **Job Progress** (overall batch `%` + `(done/total)`)
+  and **Current Book** (resets per book + active title) columns.
+
+## Known Backlog / Deferred Items
+
+1. **Unattended auto-enrich pipeline**: `audible.Client.BestUnattendedMatch` and
+   AI cleaning exist, but neither `ScanIncoming` nor `Pipeline.Run` runs
+   automatic Audible lookup / AI Clean across incoming books yet.
+2. **Default AI prompt update**: Owner is tuning the cleanup prompt live in
+   Settings UI (e.g., stripping genre subtitles like `: A LitRPG Adventure`);
+   update `DefaultPromptPolicy` in `internal/ai/prompt.go` once finalized.
+3. **Legacy media helper cleanup**: Unexported legacy MP4 helpers
+   (`writeMP4Tags` / `writeMP4TagsFFmpeg` in `internal/media/tags.go`,
+   `embedCoverFFmpeg` in `internal/media/cover.go`) are unused after migrating
+   to `internal/media/mp4atoms.go` and can be pruned when convenient.

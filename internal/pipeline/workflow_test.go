@@ -411,3 +411,97 @@ func TestPipeline_DowncodesHighBitrateStereoM4BAutomatically(t *testing.T) {
 		t.Errorf("DB stream info = %d/%d, want ~64/1", updated.BitrateKbps, updated.Channels)
 	}
 }
+
+func TestPipeline_IncomingDuplicateDetectionAndReplace(t *testing.T) {
+	t.Parallel()
+	if _, err := exec.LookPath("ffmpeg"); err != nil {
+		t.Skip("ffmpeg not available")
+	}
+
+	ctx := context.Background()
+	base := t.TempDir()
+	inDir := filepath.Join(base, "incoming")
+	outDir := filepath.Join(base, "output")
+	archDir := filepath.Join(base, "archive")
+	libDir := filepath.Join(base, "library")
+	stateDir := filepath.Join(base, "state")
+	for _, d := range []string{inDir, outDir, archDir, libDir, stateDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", d, err)
+		}
+	}
+
+	// Seed an existing shelved book in Library.
+	libBookDir := filepath.Join(libDir, "Craig A. Reed", "Elements of Treason")
+	libPath := filepath.Join(libBookDir, "Elements of Treason.m4b")
+	createTestM4B(t, libPath, "Elements of Treason", "Elements of Treason", "Craig A. Reed", "", "", "B0HSSZSCK8")
+
+	st, err := store.Open(ctx, filepath.Join(stateDir, "forge.sqlite3"))
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	defer st.Close()
+
+	cfg := config.Config{
+		Paths: config.PathsConfig{
+			IncomingDir: inDir,
+			OutputDir:   outDir,
+			ArchiveDir:  archDir,
+			LibraryDir:  libDir,
+			StateDir:    stateDir,
+		},
+		Naming:      config.NamingConfig{ShelfTemplate: config.DefaultShelfTemplate, FilenameTemplate: config.DefaultFilenameTemplate},
+		Encoding:    config.EncodingConfig{MaxBitrateKbps: 64, PreferredCodec: "aac", FallbackCodec: "aac"},
+		Safety:      config.SafetyConfig{SafeTagWrites: true},
+		Concurrency: config.ConcurrencyConfig{IOWorkers: 2, FFmpegWorkers: 1, AIWorkers: 1},
+		AI:          config.AIConfig{AutoApplyThreshold: 0.90},
+	}
+	p := pipeline.New(cfg, st, nil)
+
+	if _, err := p.SyncLibrary(ctx, nil); err != nil {
+		t.Fatalf("SyncLibrary: %v", err)
+	}
+	libBooks, _ := st.ListBooks(ctx, store.BookFilter{Disposition: store.DispositionShelved})
+	if len(libBooks) != 1 {
+		t.Fatalf("expected 1 shelved library book, got %d", len(libBooks))
+	}
+	libID := libBooks[0].ForgeID
+
+	// Now delete the library file externally and copy a fresh copy into incoming (exact user workflow!).
+	if err := os.Remove(libPath); err != nil {
+		t.Fatalf("remove lib file: %v", err)
+	}
+	inPath := filepath.Join(inDir, "Elements_Reupload.m4b")
+	createTestM4B(t, inPath, "Elements of Treason", "Elements of Treason", "Craig A. Reed", "", "", "B0HSSZSCK8")
+
+	// ScanIncoming MUST surface the book in Incoming with DuplicateOf pointing to the shelved DB entry!
+	scanSum, err := p.ScanIncoming(ctx, nil)
+	if err != nil {
+		t.Fatalf("ScanIncoming: %v", err)
+	}
+	if scanSum.Added != 1 {
+		t.Fatalf("ScanIncoming added = %d, want 1 (duplicate should still appear in Incoming)", scanSum.Added)
+	}
+	inBooks, _ := st.ListBooks(ctx, store.BookFilter{Disposition: store.DispositionIncoming})
+	if len(inBooks) != 1 {
+		t.Fatalf("expected 1 incoming book, got %d", len(inBooks))
+	}
+	if inBooks[0].DuplicateOf != libID {
+		t.Fatalf("DuplicateOf = %q, want %q", inBooks[0].DuplicateOf, libID)
+	}
+	if pipeline.IncomingStatus(inBooks[0], 0.90, false) != "duplicate" {
+		t.Errorf("IncomingStatus = %q, want duplicate", pipeline.IncomingStatus(inBooks[0], 0.90, false))
+	}
+
+	// Resolving with ReplaceLibraryWithIncoming removes the stale library DB row, clears DuplicateOf, and marks ready!
+	replaced, _, err := p.ReplaceLibraryWithIncoming(ctx, inBooks[0].ForgeID)
+	if err != nil {
+		t.Fatalf("ReplaceLibraryWithIncoming: %v", err)
+	}
+	if replaced.DuplicateOf != "" || !replaced.IncludeInRun {
+		t.Fatalf("replaced incoming = (dup=%q, ready=%v), want ('', true)", replaced.DuplicateOf, replaced.IncludeInRun)
+	}
+	if _, err := st.GetBook(ctx, libID); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("expected old library DB row to be deleted, got err=%v", err)
+	}
+}

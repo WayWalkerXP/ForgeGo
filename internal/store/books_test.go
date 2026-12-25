@@ -200,3 +200,48 @@ func TestStore_ListBooksSorting(t *testing.T) {
 		t.Fatalf("unexpected error on unknown sort key: %v", err)
 	}
 }
+
+func TestStore_LibraryMissingASINAndDuplicatesFilter(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	st := openTestStore(t)
+
+	seed := []store.Book{
+		// Same title "Exodus" but DIFFERENT authors -> must NOT be flagged as duplicates!
+		{ForgeID: "id-exodus-1", RelativePath: "j1/exodus.m4b", Disposition: store.DispositionShelved, Author: "John Jackson", Title: "Exodus", AudibleASIN: "B00EXODUS1"},
+		{ForgeID: "id-exodus-2", RelativePath: "j2/exodus.m4b", Disposition: store.DispositionShelved, Author: "Jim Johnson", Title: "Exodus", AudibleASIN: "B00EXODUS2"},
+		// Same ASIN (different casing/title wording) -> MUST be flagged as duplicates!
+		{ForgeID: "id-asin-1", RelativePath: "a1/dune.m4b", Disposition: store.DispositionShelved, Author: "Frank Herbert", Title: "Dune", AudibleASIN: "B00DUNEDUP"},
+		{ForgeID: "id-asin-2", RelativePath: "a2/dune2.m4b", Disposition: store.DispositionShelved, Author: "Frank Herbert", Title: "Dune (Unabridged)", AudibleASIN: "b00dunedup"},
+		// Same Author + Title (case-insensitive), no ASIN -> MUST be flagged as duplicates AND missing ASIN!
+		{ForgeID: "id-ta-1", RelativePath: "t1/hobbit.m4b", Disposition: store.DispositionShelved, Author: "J.R.R. Tolkien", Title: "The Hobbit", AudibleASIN: ""},
+		{ForgeID: "id-ta-2", RelativePath: "t2/hobbit2.m4b", Disposition: store.DispositionShelved, Author: "j.r.r. tolkien", Title: "the hobbit", AudibleASIN: ""},
+	}
+	for _, b := range seed {
+		if _, err := st.CreateBook(ctx, b); err != nil {
+			t.Fatalf("CreateBook %s: %v", b.ForgeID, err)
+		}
+	}
+
+	missingASIN, err := st.ListBooks(ctx, store.BookFilter{Disposition: store.DispositionShelved, MissingASIN: true})
+	if err != nil {
+		t.Fatalf("ListBooks MissingASIN: %v", err)
+	}
+	if len(missingASIN) != 2 {
+		t.Fatalf("MissingASIN count = %d, want 2", len(missingASIN))
+	}
+
+	dups, err := st.ListBooks(ctx, store.BookFilter{Disposition: store.DispositionShelved, DuplicatesOnly: true})
+	if err != nil {
+		t.Fatalf("ListBooks DuplicatesOnly: %v", err)
+	}
+	if len(dups) != 4 {
+		t.Fatalf("DuplicatesOnly count = %d, want 4 (got %+v)", len(dups), dups)
+	}
+	for _, b := range dups {
+		if b.ForgeID == "id-exodus-1" || b.ForgeID == "id-exodus-2" {
+			t.Errorf("Exodus with different authors was wrongly returned as duplicate: %s", b.ForgeID)
+		}
+	}
+}

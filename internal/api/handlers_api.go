@@ -43,12 +43,14 @@ func (s *Server) handleListBooksAPI(w http.ResponseWriter, r *http.Request) {
 	disp := store.Disposition(strings.TrimSpace(r.URL.Query().Get("disposition")))
 	scope := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("scope")))
 	filter := store.BookFilter{
-		Disposition: disp,
-		Search:      r.URL.Query().Get("q"),
-		SortBy:      r.URL.Query().Get("sort"),
-		SortDir:     r.URL.Query().Get("dir"),
-		Limit:       parseIntQuery(r, "limit", 200),
-		Offset:      parseIntQuery(r, "offset", 0),
+		Disposition:    disp,
+		Search:         r.URL.Query().Get("q"),
+		MissingASIN:    r.URL.Query().Get("missing_asin") == "true",
+		DuplicatesOnly: r.URL.Query().Get("duplicates") == "true",
+		SortBy:         r.URL.Query().Get("sort"),
+		SortDir:        r.URL.Query().Get("dir"),
+		Limit:          parseIntQuery(r, "limit", 200),
+		Offset:         parseIntQuery(r, "offset", 0),
 	}
 	if disp == "" {
 		switch scope {

@@ -11,6 +11,8 @@
       <option value="">All library</option>
       <option value="shelved" {{if eq .Disposition "shelved"}}selected{{end}}>shelved</option>
       <option value="missing" {{if eq .Disposition "missing"}}selected{{end}}>missing</option>
+      <option value="missing_asin" {{if eq .Disposition "missing_asin"}}selected{{end}}>missing ASIN</option>
+      <option value="duplicates" {{if eq .Disposition "duplicates"}}selected{{end}}>duplicates</option>
     </select>
     <input id="book-sort" type="hidden" name="sort" value="{{.SortBy}}">
     <input id="book-dir" type="hidden" name="dir" value="{{.SortDir}}">

@@ -48,6 +48,9 @@ func IsBookReadyForRun(b store.Book, confidenceThreshold float64) bool {
 	if b.IncludeInRun {
 		return true
 	}
+	if strings.TrimSpace(b.DuplicateOf) != "" {
+		return false
+	}
 	if strings.TrimSpace(b.RuntimeWarning) != "" {
 		return false
 	}
@@ -67,6 +70,9 @@ func IncomingStatus(b store.Book, confidenceThreshold float64, hasPendingProposa
 	}
 	if IsBookReadyForRun(b, confidenceThreshold) {
 		return "ready"
+	}
+	if strings.TrimSpace(b.DuplicateOf) != "" {
+		return "duplicate"
 	}
 	if strings.TrimSpace(b.RuntimeWarning) != "" {
 		return "runtime_mismatch"

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"html/template"
 	"net/http"
+	"os"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -53,6 +54,34 @@ type bookRowVM struct {
 	ConfidenceText  string
 	TagStamped      bool
 	IsLibrary       bool
+	DuplicateOf     string
+	IsDuplicate     bool
+}
+
+type duplicatePaneVM struct {
+	Book            store.Book
+	ShortID         string
+	ExistsOnDisk    bool
+	SizeDisplay     string
+	TrackSummary    string
+	AudioDisplay    string
+	DurationDisplay string
+	SeriesDisplay   string
+	YearStr         string
+}
+
+type duplicateCompareRowVM struct {
+	Label   string
+	LibVal  string
+	IncVal  string
+	Changed bool
+}
+
+type duplicateModalVM struct {
+	Incoming    duplicatePaneVM
+	Library     duplicatePaneVM
+	MatchReason string
+	Rows        []duplicateCompareRowVM
 }
 
 type bookModalVM struct {
@@ -642,12 +671,162 @@ func (s *Server) handleDeleteBookUI(w http.ResponseWriter, r *http.Request) {
 	if b, getErr := s.store.GetBook(r.Context(), forgeID); getErr == nil {
 		label = fmt.Sprintf("%q", bookDisplayName(b))
 	}
+	_ = s.store.ClearDuplicateLinks(r.Context(), forgeID)
 	if err := s.store.DeleteBook(r.Context(), forgeID); err != nil {
 		s.renderNotice(w, true, "Delete failed: "+err.Error())
 		return
 	}
 	s.bus.Publish(jobs.Event{Type: jobs.EventBookUpdated, ForgeID: forgeID})
 	s.renderNotice(w, false, fmt.Sprintf("Removed %s from database", label))
+}
+
+func (s *Server) handleDuplicateModalUI(w http.ResponseWriter, r *http.Request) {
+	forgeID := strings.TrimSpace(r.PathValue("id"))
+	inc, err := s.store.GetBook(r.Context(), forgeID)
+	if err != nil {
+		s.renderNotice(w, true, "Incoming book not found: "+err.Error())
+		return
+	}
+	if inc.DuplicateOf == "" {
+		s.renderNotice(w, true, "This book is no longer flagged as a duplicate")
+		return
+	}
+	lib, err := s.store.GetBook(r.Context(), inc.DuplicateOf)
+	if err != nil {
+		// Stale link -> clear it cleanly.
+		inc.DuplicateOf = ""
+		_, _ = s.store.UpdateBook(r.Context(), inc)
+		s.bus.Publish(jobs.Event{Type: jobs.EventBookUpdated, ForgeID: inc.ForgeID})
+		s.renderNotice(w, false, "Linked library book no longer exists — cleared duplicate flag")
+		return
+	}
+
+	incPane := s.buildDuplicatePaneVM(inc)
+	libPane := s.buildDuplicatePaneVM(lib)
+
+	reason := "Matching book in Library"
+	switch {
+	case inc.Fingerprint != "" && inc.Fingerprint == lib.Fingerprint:
+		reason = "Exact audio fingerprint match"
+	case inc.AudibleASIN != "" && strings.EqualFold(inc.AudibleASIN, lib.AudibleASIN):
+		reason = "Matching Audible ASIN (" + strings.ToUpper(inc.AudibleASIN) + ")"
+	case inc.Author != "" && inc.Title != "" && strings.EqualFold(inc.Author, lib.Author) && strings.EqualFold(inc.Title, lib.Title):
+		reason = "Matching Author & Title"
+	}
+
+	addRow := func(label, lv, iv string) duplicateCompareRowVM {
+		return duplicateCompareRowVM{
+			Label:   label,
+			LibVal:  lv,
+			IncVal:  iv,
+			Changed: strings.TrimSpace(lv) != strings.TrimSpace(iv),
+		}
+	}
+	rows := []duplicateCompareRowVM{
+		addRow("Author", lib.Author, inc.Author),
+		addRow("Title", lib.Title, inc.Title),
+		addRow("Series", libPane.SeriesDisplay, incPane.SeriesDisplay),
+		addRow("Narrator", lib.Narrator, inc.Narrator),
+		addRow("Year", libPane.YearStr, incPane.YearStr),
+		addRow("ASIN", lib.AudibleASIN, inc.AudibleASIN),
+		addRow("Format", strings.ToUpper(lib.Format), strings.ToUpper(inc.Format)),
+		addRow("Bitrate / Ch", libPane.AudioDisplay, incPane.AudioDisplay),
+		addRow("Duration", libPane.DurationDisplay, incPane.DurationDisplay),
+		addRow("Total Size", libPane.SizeDisplay, incPane.SizeDisplay),
+		addRow("Tracks", libPane.TrackSummary, incPane.TrackSummary),
+		addRow("Path", lib.RelativePath, inc.RelativePath),
+	}
+
+	s.renderTemplate(w, "duplicate_modal", duplicateModalVM{
+		Incoming:    incPane,
+		Library:     libPane,
+		MatchReason: reason,
+		Rows:        rows,
+	})
+}
+
+func (s *Server) handleResolveDuplicateUI(w http.ResponseWriter, r *http.Request) {
+	forgeID := strings.TrimSpace(r.PathValue("id"))
+	if err := r.ParseForm(); err != nil {
+		s.renderModalError(w, "Invalid duplicate resolution payload")
+		return
+	}
+	action := r.FormValue("action")
+	msg, err := s.resolveDuplicate(r.Context(), forgeID, action)
+	if err != nil {
+		s.renderModalError(w, err.Error())
+		return
+	}
+	trigPayload, _ := json.Marshal(map[string]any{
+		"forgeBookSaved": map[string]string{
+			"forgeId": forgeID,
+			"tab":     "incoming",
+		},
+	})
+	w.Header().Set("HX-Trigger", string(trigPayload))
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	_, _ = fmt.Fprintf(w,
+		`<div id="toast-area" hx-swap-oob="innerHTML"><div class="notice notice-ok">%s</div></div>`,
+		template.HTMLEscapeString(msg),
+	)
+}
+
+func (s *Server) buildDuplicatePaneVM(b store.Book) duplicatePaneVM {
+	series := b.Series
+	if series != "" && b.SeriesIndex != "" {
+		series = fmt.Sprintf("%s #%s", series, b.SeriesIndex)
+	}
+	yearStr := ""
+	if b.Year != nil && *b.Year > 0 {
+		yearStr = strconv.Itoa(*b.Year)
+	}
+
+	exists := false
+	totalBytes := b.FileSize
+	trackSummary := "1 file"
+	if fullPath, err := s.resolveBookFilePath(b); err == nil {
+		if info, statErr := os.Stat(fullPath); statErr == nil {
+			exists = true
+			if info.IsDir() {
+				var sum int64
+				var audioCount int
+				if entries, rdErr := os.ReadDir(fullPath); rdErr == nil {
+					for _, e := range entries {
+						if e.IsDir() {
+							continue
+						}
+						if pipeline.IsAudioFile(e.Name()) {
+							audioCount++
+						}
+						if fi, fiErr := e.Info(); fiErr == nil {
+							sum += fi.Size()
+						}
+					}
+				}
+				if sum > 0 {
+					totalBytes = sum
+				}
+				trackSummary = fmt.Sprintf("Folder (%d audio tracks)", audioCount)
+			} else {
+				totalBytes = info.Size()
+				trackSummary = "Single file"
+			}
+		}
+	} else {
+		trackSummary = "Missing on disk"
+	}
+
+	return duplicatePaneVM{
+		Book:            b,
+		ShortID:         shortID(b.ForgeID),
+		ExistsOnDisk:    exists,
+		SizeDisplay:     formatBytes(totalBytes),
+		TrackSummary:    trackSummary,
+		AudioDisplay:    formatAudioStream(b.BitrateKbps, b.Channels),
+		DurationDisplay: formatDuration(b.DurationSec),
+		SeriesDisplay:   series,
+		YearStr:         yearStr,
+	}
 }
 
 func (s *Server) handleReviewPage(w http.ResponseWriter, r *http.Request) {
@@ -997,10 +1176,22 @@ func (s *Server) queryLibraryRows(ctx context.Context, search, disp, sortBy, sor
 		SortDir: sortDir,
 		Limit:   250,
 	}
-	if disp != "" {
-		filter.Disposition = store.Disposition(disp)
-	} else {
+	switch disp {
+	case "missing_asin":
 		filter.Dispositions = []store.Disposition{store.DispositionShelved, store.DispositionMissing}
+		filter.MissingASIN = true
+	case "duplicates":
+		filter.Disposition = store.DispositionShelved
+		filter.DuplicatesOnly = true
+		if strings.TrimSpace(filter.SortBy) == "" {
+			// Group duplicate pairs right next to each other by default.
+			filter.SortBy = "author"
+			filter.SortDir = "asc"
+		}
+	case "":
+		filter.Dispositions = []store.Disposition{store.DispositionShelved, store.DispositionMissing}
+	default:
+		filter.Disposition = store.Disposition(disp)
 	}
 	matchedCount, _ := s.store.CountBooks(ctx, filter)
 	books, err := s.store.ListBooks(ctx, filter)
@@ -1082,6 +1273,8 @@ func buildBookRowVM(b store.Book, status string, hasPending bool, isLibrary bool
 		ConfidenceText:  confText,
 		TagStamped:      b.TagStamped,
 		IsLibrary:       isLibrary,
+		DuplicateOf:     b.DuplicateOf,
+		IsDuplicate:     strings.TrimSpace(b.DuplicateOf) != "",
 	}
 }
 
@@ -1089,6 +1282,8 @@ func statusBadgeMeta(status string) (label string, cssClass string) {
 	switch status {
 	case "ready":
 		return "ready", "badge-done"
+	case "duplicate":
+		return "duplicate", "badge-duplicate"
 	case "needs_metadata":
 		return "needs metadata", "badge-failed"
 	case "runtime_mismatch":
@@ -1393,4 +1588,26 @@ func formatAudioStream(bitrateKbps, channels int) string {
 		return fmt.Sprintf("%d/—", bitrateKbps)
 	}
 	return fmt.Sprintf("—/%d", channels)
+}
+
+func formatBytes(n int64) string {
+	if n <= 0 {
+		return "—"
+	}
+	const (
+		kb = 1024.0
+		mb = kb * 1024.0
+		gb = mb * 1024.0
+	)
+	f := float64(n)
+	switch {
+	case f >= gb:
+		return fmt.Sprintf("%.2f GB", f/gb)
+	case f >= mb:
+		return fmt.Sprintf("%.1f MB", f/mb)
+	case f >= kb:
+		return fmt.Sprintf("%.0f KB", f/kb)
+	default:
+		return fmt.Sprintf("%d B", n)
+	}
 }

@@ -26,8 +26,8 @@ func TestMigrate_IdempotentAndTracksHistory(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SchemaVersion: %v", err)
 	}
-	if ver != 4 {
-		t.Fatalf("SchemaVersion = %d, want 4", ver)
+	if ver != 5 {
+		t.Fatalf("SchemaVersion = %d, want 5", ver)
 	}
 
 	// Re-running Migrate must be a no-op.
@@ -39,13 +39,14 @@ func TestMigrate_IdempotentAndTracksHistory(t *testing.T) {
 	if err != nil {
 		t.Fatalf("AppliedMigrations: %v", err)
 	}
-	if len(applied) != 4 {
-		t.Fatalf("len(applied) = %d, want 4", len(applied))
+	if len(applied) != 5 {
+		t.Fatalf("len(applied) = %d, want 5", len(applied))
 	}
 	if applied[0].Version != 1 || applied[0].Name != "initial" ||
 		applied[1].Version != 2 || applied[1].Name != "audible_and_prompts" ||
 		applied[2].Version != 3 || applied[2].Name != "incoming_library_workflow" ||
-		applied[3].Version != 4 || applied[3].Name != "audio_stream_info" {
+		applied[3].Version != 4 || applied[3].Name != "audio_stream_info" ||
+		applied[4].Version != 5 || applied[4].Name != "duplicate_link" {
 		t.Errorf("unexpected migration records: %+v", applied)
 	}
 	if applied[0].AppliedAt.IsZero() {
@@ -77,13 +78,14 @@ func TestMigrate_IncrementalAndRollbackOnFailure(t *testing.T) {
 		t.Fatalf("initial Migrate: %v", err)
 	}
 
-	// Apply a failing migration 5 and confirm rollback leaves schema at v4 without creating the table.
+	// Apply a failing migration 6 and confirm rollback leaves schema at v5 without creating the table.
 	failing := []migrationFile{
 		{version: 1, name: "initial", sql: "SELECT 1;"},
 		{version: 2, name: "audible_and_prompts", sql: "SELECT 1;"},
 		{version: 3, name: "incoming_library_workflow", sql: "SELECT 1;"},
 		{version: 4, name: "audio_stream_info", sql: "SELECT 1;"},
-		{version: 5, name: "broken", sql: "CREATE TABLE should_rollback (id INTEGER PRIMARY KEY); THIS IS INVALID SQL;"},
+		{version: 5, name: "duplicate_link", sql: "SELECT 1;"},
+		{version: 6, name: "broken", sql: "CREATE TABLE should_rollback (id INTEGER PRIMARY KEY); THIS IS INVALID SQL;"},
 	}
 	if err := st.applyMigrations(ctx, failing); err == nil {
 		t.Fatal("expected error from broken migration, got nil")
@@ -93,8 +95,8 @@ func TestMigrate_IncrementalAndRollbackOnFailure(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SchemaVersion after rollback: %v", err)
 	}
-	if ver != 4 {
-		t.Fatalf("SchemaVersion after failed migration = %d, want 4", ver)
+	if ver != 5 {
+		t.Fatalf("SchemaVersion after failed migration = %d, want 5", ver)
 	}
 
 	var tableCount int
@@ -108,26 +110,27 @@ func TestMigrate_IncrementalAndRollbackOnFailure(t *testing.T) {
 		t.Fatalf("expected rolled-back table not to exist, got count=%d", tableCount)
 	}
 
-	// Now apply a valid v5 migration.
+	// Now apply a valid v6 migration.
 	valid := []migrationFile{
 		{version: 1, name: "initial", sql: "SELECT 1;"},
 		{version: 2, name: "audible_and_prompts", sql: "SELECT 1;"},
 		{version: 3, name: "incoming_library_workflow", sql: "SELECT 1;"},
 		{version: 4, name: "audio_stream_info", sql: "SELECT 1;"},
-		{version: 5, name: "extra_table", sql: "CREATE TABLE extra_table (id TEXT PRIMARY KEY, payload TEXT NOT NULL);"},
+		{version: 5, name: "duplicate_link", sql: "SELECT 1;"},
+		{version: 6, name: "extra_table", sql: "CREATE TABLE extra_table (id TEXT PRIMARY KEY, payload TEXT NOT NULL);"},
 	}
 	if err := st.applyMigrations(ctx, valid); err != nil {
-		t.Fatalf("valid v5 migration failed: %v", err)
+		t.Fatalf("valid v6 migration failed: %v", err)
 	}
 	ver, err = st.SchemaVersion(ctx)
 	if err != nil {
-		t.Fatalf("SchemaVersion after v5: %v", err)
+		t.Fatalf("SchemaVersion after v6: %v", err)
 	}
-	if ver != 5 {
-		t.Fatalf("SchemaVersion = %d, want 5", ver)
+	if ver != 6 {
+		t.Fatalf("SchemaVersion = %d, want 6", ver)
 	}
 
-	// Running Migrate with only v4 known must return ErrSchemaNewer rather than downgrading.
+	// Running Migrate with only v5 known must return ErrSchemaNewer rather than downgrading.
 	if err := st.Migrate(ctx); !errors.Is(err, ErrSchemaNewer) {
 		t.Fatalf("Migrate on newer DB err = %v, want ErrSchemaNewer", err)
 	}
@@ -201,8 +204,8 @@ func TestMigrate_ConcurrentOpenersOnFreshDB(t *testing.T) {
 				errCh <- fmt.Errorf("opener %d schema version: %w", id, err)
 				return
 			}
-			if ver != 4 {
-				errCh <- fmt.Errorf("opener %d schema version = %d, want 4", id, ver)
+			if ver != 5 {
+				errCh <- fmt.Errorf("opener %d schema version = %d, want 5", id, ver)
 			}
 		}(i)
 	}

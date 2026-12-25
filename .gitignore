@@ -50,3 +50,5 @@ dist/
 config.yaml
 config.toml
 
+# Test Metadata file for AI Training
+ai_metadata_eval_250.csv

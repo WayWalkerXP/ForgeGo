@@ -6,10 +6,11 @@
         hx-target="#incoming-table-body"
         hx-trigger="input changed delay:200ms from:#book-search, change from:#incoming-status, forgeSortChanged from:body"
         onsubmit="return false;">
-    <input id="book-search" type="text" name="q" value="{{.Search}}" placeholder="Filter incoming author, title, series, filename… (/)" style="width: 320px;">
+    <input id="book-search" type="text" name="q" value="{{.Search}}" placeholder="Filter incoming author, title, series, ASIN, filename… (/)" style="width: 340px;">
     <select id="incoming-status" name="status">
       <option value="">All incoming</option>
       <option value="ready" {{if eq .StatusFilter "ready"}}selected{{end}}>ready</option>
+      <option value="duplicate" {{if eq .StatusFilter "duplicate"}}selected{{end}}>duplicate</option>
       <option value="needs_metadata" {{if eq .StatusFilter "needs_metadata"}}selected{{end}}>needs metadata</option>
       <option value="runtime_mismatch" {{if eq .StatusFilter "runtime_mismatch"}}selected{{end}}>runtime mismatch</option>
       <option value="pending_review" {{if eq .StatusFilter "pending_review"}}selected{{end}}>pending review</option>

@@ -120,43 +120,16 @@ func EmbedCover(ctx context.Context, audioPath string, imgData []byte, safe bool
 		return fmt.Errorf("empty cover image data")
 	}
 	mime := http.DetectContentType(imgData)
-	imgType := mp4tag.ImageTypeAuto
-	switch mime {
-	case "image/jpeg":
-		imgType = mp4tag.ImageTypeJPEG
-	case "image/png":
-		imgType = mp4tag.ImageTypePNG
-	}
 
 	switch extKind(audioPath) {
 	case "mp4":
-		err := identity.SafeModifyFile(
-			audioPath,
-			safe,
-			func(p string) error {
-				f, err := mp4tag.Open(p)
-				if err != nil {
-					return err
-				}
-				defer f.Close()
-				return f.Write(&mp4tag.MP4Tags{
-					Pictures: []*mp4tag.MP4Picture{{
-						Format: imgType,
-						Data:   imgData,
-					}},
-				}, []string{"allpictures"})
-			},
-			func(p string) error {
-				_, err := readMP4TagsNative(p)
-				return err
-			},
-		)
-		if err != nil {
-			if ffErr := embedCoverFFmpeg(ctx, audioPath, imgData, mime); ffErr == nil {
-				return nil
-			}
+		// Write covr atom directly into moov.udta.meta.ilst, preserving audio,
+		// chapters (stco/co64 across all tracks), and all metadata atoms intact.
+		var coverType uint32 = 13 // JPEG
+		if mime == "image/png" {
+			coverType = 14 // PNG
 		}
-		return err
+		return writeMP4Atoms(audioPath, nil, imgData, coverType)
 
 	case "mp3":
 		return identity.SafeModifyFile(

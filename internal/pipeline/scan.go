@@ -6,7 +6,9 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
+	"unicode"
 )
 
 var (
@@ -130,7 +132,9 @@ func Scan(root string) (ScanResult, error) {
 
 	for _, dir := range dirs {
 		files := folderFiles[dir]
-		sort.Strings(files)
+		sort.Slice(files, func(i, j int) bool {
+			return naturalLess(files[i], files[j])
+		})
 		result.Candidates = append(result.Candidates, Candidate{
 			Path:     dir,
 			IsFolder: true,
@@ -145,4 +149,39 @@ func Scan(root string) (ScanResult, error) {
 	sort.Strings(result.SkippedInProgress)
 
 	return result, nil
+}
+
+// naturalLess compares two strings with embedded integer chunks ordered numerically
+// (so "Chapter 2.mp3" sorts before "Chapter 10.mp3").
+func naturalLess(a, b string) bool {
+	ia, ib := 0, 0
+	for ia < len(a) && ib < len(b) {
+		ra, rb := rune(a[ia]), rune(b[ib])
+		if unicode.IsDigit(ra) && unicode.IsDigit(rb) {
+			ja := ia
+			for ja < len(a) && unicode.IsDigit(rune(a[ja])) {
+				ja++
+			}
+			jb := ib
+			for jb < len(b) && unicode.IsDigit(rune(b[jb])) {
+				jb++
+			}
+			na, errA := strconv.Atoi(a[ia:ja])
+			nb, errB := strconv.Atoi(b[ib:jb])
+			if errA == nil && errB == nil && na != nb {
+				return na < nb
+			}
+			if a[ia:ja] != b[ib:jb] {
+				return a[ia:ja] < b[ib:jb]
+			}
+			ia, ib = ja, jb
+			continue
+		}
+		if a[ia] != b[ib] {
+			return a[ia] < b[ib]
+		}
+		ia++
+		ib++
+	}
+	return len(a) < len(b)
 }

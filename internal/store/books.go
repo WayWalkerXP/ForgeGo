@@ -15,7 +15,7 @@ const bookColumns = `
 	year, genre, publisher, language, comment,
 	duration_sec, bitrate_kbps, channels, format, audible_asin,
 	include_in_run, tag_stamped, file_size, file_mtime,
-	match_confidence, runtime_warning, cover_url, use_audible_cover,
+	match_confidence, runtime_warning, cover_url, use_audible_cover, duplicate_of,
 	created_at, updated_at`
 
 // CreateBook inserts a new book row keyed by ForgeID.
@@ -44,7 +44,7 @@ func (s *Store) CreateBook(ctx context.Context, b Book) (Book, error) {
 	_, err := s.writeDB.ExecContext(
 		ctx,
 		`INSERT INTO books (`+bookColumns+`)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		b.ForgeID,
 		b.Fingerprint,
 		b.RelativePath,
@@ -73,6 +73,7 @@ func (s *Store) CreateBook(ctx context.Context, b Book) (Book, error) {
 		b.RuntimeWarning,
 		b.CoverURL,
 		boolToInt(b.UseAudibleCover),
+		b.DuplicateOf,
 		formatTime(b.CreatedAt),
 		formatTime(b.UpdatedAt),
 	)
@@ -134,6 +135,56 @@ func (s *Store) GetBookByRelativePath(ctx context.Context, relPath string) (Book
 		return Book{}, fmt.Errorf("getting book by path %q: %w", relPath, err)
 	}
 	return b, nil
+}
+
+// FindShelvedDuplicate searches shelved library books for a match by fingerprint,
+// Audible ASIN, or case-insensitive Author + Title.
+func (s *Store) FindShelvedDuplicate(ctx context.Context, fingerprint, asin, author, title string) (Book, string, bool) {
+	if fp := strings.TrimSpace(fingerprint); fp != "" {
+		row := s.readDB.QueryRowContext(
+			ctx,
+			`SELECT `+bookColumns+` FROM books WHERE disposition = 'shelved' AND fingerprint = ? ORDER BY updated_at DESC LIMIT 1`,
+			fp,
+		)
+		if b, err := scanBook(row); err == nil {
+			return b, "Exact audio fingerprint match", true
+		}
+	}
+	if a := strings.ToUpper(strings.TrimSpace(asin)); a != "" {
+		row := s.readDB.QueryRowContext(
+			ctx,
+			`SELECT `+bookColumns+` FROM books WHERE disposition = 'shelved' AND UPPER(audible_asin) = ? ORDER BY updated_at DESC LIMIT 1`,
+			a,
+		)
+		if b, err := scanBook(row); err == nil {
+			return b, "Matching Audible ASIN (" + a + ")", true
+		}
+	}
+	auth := strings.TrimSpace(author)
+	tit := strings.TrimSpace(title)
+	if auth != "" && tit != "" {
+		row := s.readDB.QueryRowContext(
+			ctx,
+			`SELECT `+bookColumns+` FROM books WHERE disposition = 'shelved' AND LOWER(TRIM(author)) = LOWER(?) AND LOWER(TRIM(title)) = LOWER(?) ORDER BY updated_at DESC LIMIT 1`,
+			auth,
+			tit,
+		)
+		if b, err := scanBook(row); err == nil {
+			return b, "Matching Author & Title", true
+		}
+	}
+	return Book{}, "", false
+}
+
+// ClearDuplicateLinks clears duplicate_of on any incoming books pointing at targetForgeID.
+func (s *Store) ClearDuplicateLinks(ctx context.Context, targetForgeID string) error {
+	_, err := s.writeDB.ExecContext(
+		ctx,
+		`UPDATE books SET duplicate_of = '', updated_at = ? WHERE duplicate_of = ?`,
+		formatTime(time.Now().UTC()),
+		targetForgeID,
+	)
+	return err
 }
 
 // CountBooksByDisposition returns row counts grouped by disposition without loading full records.
@@ -291,10 +342,35 @@ func buildBookFilterWhere(filter BookFilter) ([]string, []any, error) {
 		where = append(where, "disposition IN ("+strings.Join(placeholders, ",")+")")
 	}
 
+	if filter.MissingASIN {
+		where = append(where, "TRIM(audible_asin) = ''")
+	}
+
+	if filter.DuplicatesOnly {
+		where = append(where, `(
+			(TRIM(audible_asin) != '' AND UPPER(TRIM(audible_asin)) IN (
+				SELECT UPPER(TRIM(audible_asin))
+				FROM books
+				WHERE disposition = 'shelved' AND TRIM(audible_asin) != ''
+				GROUP BY UPPER(TRIM(audible_asin))
+				HAVING COUNT(*) > 1
+			))
+			OR
+			(TRIM(author) != '' AND TRIM(title) != '' AND (LOWER(TRIM(author)) || char(31) || LOWER(TRIM(title))) IN (
+				SELECT LOWER(TRIM(author)) || char(31) || LOWER(TRIM(title))
+				FROM books
+				WHERE disposition = 'shelved' AND TRIM(author) != '' AND TRIM(title) != ''
+				GROUP BY LOWER(TRIM(author)), LOWER(TRIM(title))
+				HAVING COUNT(*) > 1
+			))
+		)`)
+	}
+
 	if q := strings.TrimSpace(filter.Search); q != "" {
 		pattern := "%" + q + "%"
-		where = append(where, "(author LIKE ? OR title LIKE ? OR series LIKE ? OR narrator LIKE ? OR audible_asin LIKE ? OR relative_path LIKE ?)")
-		args = append(args, pattern, pattern, pattern, pattern, pattern, pattern)
+		idPattern := "%" + strings.TrimPrefix(q, "~") + "%"
+		where = append(where, "(author LIKE ? OR title LIKE ? OR subtitle LIKE ? OR series LIKE ? OR narrator LIKE ? OR audible_asin LIKE ? OR relative_path LIKE ? OR forge_id LIKE ?)")
+		args = append(args, pattern, pattern, pattern, pattern, pattern, pattern, pattern, idPattern)
 	}
 
 	return where, args, nil
@@ -321,7 +397,7 @@ func (s *Store) UpdateBook(ctx context.Context, b Book) (Book, error) {
 		    year = ?, genre = ?, publisher = ?, language = ?, comment = ?,
 		    duration_sec = ?, bitrate_kbps = ?, channels = ?, format = ?, audible_asin = ?,
 		    include_in_run = ?, tag_stamped = ?, file_size = ?, file_mtime = ?,
-		    match_confidence = ?, runtime_warning = ?, cover_url = ?, use_audible_cover = ?,
+		    match_confidence = ?, runtime_warning = ?, cover_url = ?, use_audible_cover = ?, duplicate_of = ?,
 		    updated_at = ?
 		WHERE forge_id = ?`,
 		b.Fingerprint,
@@ -351,6 +427,7 @@ func (s *Store) UpdateBook(ctx context.Context, b Book) (Book, error) {
 		b.RuntimeWarning,
 		b.CoverURL,
 		boolToInt(b.UseAudibleCover),
+		b.DuplicateOf,
 		formatTime(updatedAt),
 		b.ForgeID,
 	)
@@ -477,6 +554,7 @@ func scanBook(row rowScanner) (Book, error) {
 		&b.RuntimeWarning,
 		&b.CoverURL,
 		&useAudibleCover,
+		&b.DuplicateOf,
 		&createdRaw,
 		&updatedRaw,
 	)

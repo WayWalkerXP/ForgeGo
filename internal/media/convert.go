@@ -109,9 +109,10 @@ func ConvertToM4B(ctx context.Context, req ConvertRequest, onProgress ProgressFu
 		return ConvertResult{}, fmt.Errorf("creating output directory: %w", err)
 	}
 
-	// Probe inputs for total duration, artwork presence, primary codec, and chapter boundaries.
+	// Probe inputs for total duration, artwork presence, primary codec, and chapter titles/boundaries.
 	totalDur := req.TotalDurationSec
 	trackDurations := make([]float64, 0, len(req.Inputs))
+	probedInfos := make([]AudioInfo, 0, len(req.Inputs))
 	var (
 		primaryInfo AudioInfo
 		hasArtwork  bool
@@ -125,6 +126,7 @@ func ConvertToM4B(ctx context.Context, req ConvertRequest, onProgress ProgressFu
 			primaryInfo = info
 			hasArtwork = info.Artwork != nil
 		}
+		probedInfos = append(probedInfos, info)
 		trackDurations = append(trackDurations, info.DurationSec)
 	}
 	if totalDur <= 0 {
@@ -176,7 +178,8 @@ func ConvertToM4B(ctx context.Context, req ConvertRequest, onProgress ProgressFu
 		}
 		helperFiles = append(helperFiles, listPath)
 
-		metaPath, err := writeChaptersMetadata(req.Inputs, trackDurations, req.ChapterTitles)
+		chapterTitles := resolveChapterTitles(req.Inputs, req.ChapterTitles, probedInfos)
+		metaPath, err := writeChaptersMetadata(req.Inputs, trackDurations, chapterTitles)
 		if err != nil {
 			return ConvertResult{}, err
 		}
@@ -445,6 +448,50 @@ func writeConcatList(inputs []string) (string, error) {
 		}
 	}
 	return f.Name(), nil
+}
+
+// resolveChapterTitles selects the best chapter title for each input track:
+//  1. Explicit caller-supplied title if non-empty
+//  2. Embedded per-track "title" tag (e.g. "Intro", "Part 1, Chapter 1", "Chapter 2"),
+//     unless every track carries the exact same generic title matching the album name
+//  3. Filename stem fallback (and finally "Chapter N")
+func resolveChapterTitles(inputs []string, explicit []string, probed []AudioInfo) []string {
+	distinctTags := make(map[string]struct{})
+	anyDiffersFromAlbum := false
+	for _, info := range probed {
+		t := strings.TrimSpace(info.Tags["title"])
+		if t == "" {
+			continue
+		}
+		distinctTags[strings.ToLower(t)] = struct{}{}
+		alb := strings.TrimSpace(info.Tags["album"])
+		if alb == "" || !strings.EqualFold(t, alb) {
+			anyDiffersFromAlbum = true
+		}
+	}
+	useEmbeddedTitles := len(distinctTags) > 1 || anyDiffersFromAlbum
+
+	titles := make([]string, len(inputs))
+	for i, in := range inputs {
+		if i < len(explicit) && strings.TrimSpace(explicit[i]) != "" {
+			titles[i] = strings.TrimSpace(explicit[i])
+			continue
+		}
+		if useEmbeddedTitles && i < len(probed) {
+			if t := strings.TrimSpace(probed[i].Tags["title"]); t != "" {
+				titles[i] = t
+				continue
+			}
+		}
+		ext := filepath.Ext(in)
+		stem := strings.TrimSpace(strings.TrimSuffix(filepath.Base(in), ext))
+		if stem != "" {
+			titles[i] = stem
+		} else {
+			titles[i] = fmt.Sprintf("Chapter %d", i+1)
+		}
+	}
+	return titles
 }
 
 func writeChaptersMetadata(inputs []string, durations []float64, titles []string) (string, error) {

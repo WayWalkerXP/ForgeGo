@@ -139,6 +139,9 @@ func containerKind(path string) string {
 }
 
 func readMP4ForgeID(ctx context.Context, path string) (string, error) {
+	if id, ffErr := readOGGForgeID(ctx, path); ffErr == nil && id != "" {
+		return id, nil
+	}
 	f, err := mp4tag.Open(path)
 	if err == nil {
 		defer f.Close()
@@ -163,7 +166,6 @@ func readMP4ForgeID(ctx context.Context, path string) (string, error) {
 	} else {
 		err = fmt.Errorf("opening MP4 %q: %w", path, err)
 	}
-	// Fallback to ffprobe for co64 / non-standard MP4 files where go-mp4tag fails.
 	if id, ffErr := readOGGForgeID(ctx, path); ffErr == nil {
 		return id, nil
 	}

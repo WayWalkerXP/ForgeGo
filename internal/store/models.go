@@ -54,19 +54,22 @@ type Book struct {
 	RuntimeWarning  string
 	CoverURL        string
 	UseAudibleCover bool
+	DuplicateOf     string
 	CreatedAt       time.Time
 	UpdatedAt       time.Time
 }
 
 // BookFilter narrows results returned by ListBooks.
 type BookFilter struct {
-	Disposition  Disposition
-	Dispositions []Disposition
-	Search       string
-	SortBy       string
-	SortDir      string // "asc" or "desc"
-	Limit        int
-	Offset       int
+	Disposition    Disposition
+	Dispositions   []Disposition
+	Search         string
+	MissingASIN    bool
+	DuplicatesOnly bool
+	SortBy         string
+	SortDir        string // "asc" or "desc"
+	Limit          int
+	Offset         int
 }
 
 // ArtifactType classifies a file artifact associated with a book.

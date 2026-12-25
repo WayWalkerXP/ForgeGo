@@ -337,6 +337,18 @@ table.dense tbody td {
 .badge-trashed, .badge-cancelled, .badge-reverted { background: var(--bg3); color: var(--fg0); }
 .badge-running { background: var(--blue); color: var(--bg-hard); }
 .badge-queued { background: var(--purple); color: var(--bg-hard); }
+.badge-duplicate { background: var(--orange); color: var(--bg-hard); }
+
+button.badge-btn {
+  border: 1px solid transparent;
+  cursor: pointer;
+  font-family: inherit;
+  line-height: 1.3;
+}
+button.badge-btn:hover {
+  filter: brightness(1.12);
+  border-color: var(--fg0);
+}
 
 /* Split Pane Review Inbox */
 .split-pane {

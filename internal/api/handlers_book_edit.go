@@ -180,6 +180,7 @@ func (s *Server) handleAudibleSearchBookAPI(w http.ResponseWriter, r *http.Reque
 
 func (s *Server) handleDeleteBookAPI(w http.ResponseWriter, r *http.Request) {
 	forgeID := strings.TrimSpace(r.PathValue("id"))
+	_ = s.store.ClearDuplicateLinks(r.Context(), forgeID)
 	if err := s.store.DeleteBook(r.Context(), forgeID); err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			writeAPIError(w, http.StatusNotFound, "book not found")
@@ -190,6 +191,70 @@ func (s *Server) handleDeleteBookAPI(w http.ResponseWriter, r *http.Request) {
 	}
 	s.bus.Publish(jobs.Event{Type: jobs.EventBookUpdated, ForgeID: forgeID})
 	writeJSON(w, http.StatusOK, map[string]any{"deleted": forgeID})
+}
+
+func (s *Server) handleResolveDuplicateAPI(w http.ResponseWriter, r *http.Request) {
+	forgeID := strings.TrimSpace(r.PathValue("id"))
+	var payload struct {
+		Action string `json:"action"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&payload); err != nil {
+		writeAPIError(w, http.StatusBadRequest, "invalid duplicate resolution JSON")
+		return
+	}
+	msg, err := s.resolveDuplicate(r.Context(), forgeID, payload.Action)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeAPIError(w, http.StatusNotFound, err.Error())
+			return
+		}
+		writeAPIError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"message": msg})
+}
+
+func (s *Server) resolveDuplicate(ctx context.Context, incomingForgeID, action string) (string, error) {
+	inc, err := s.store.GetBook(ctx, incomingForgeID)
+	if err != nil {
+		return "", err
+	}
+	name := bookDisplayName(inc)
+
+	switch strings.ToLower(strings.TrimSpace(action)) {
+	case "discard_incoming":
+		movedTo, err := s.pipeline.DiscardIncomingDuplicate(ctx, incomingForgeID)
+		if err != nil {
+			return "", err
+		}
+		s.bus.Publish(jobs.Event{Type: jobs.EventBookUpdated, ForgeID: incomingForgeID})
+		if movedTo != "" {
+			return fmt.Sprintf("Moved duplicate incoming %q to duplicates (%s)", name, filepath.Base(movedTo)), nil
+		}
+		return fmt.Sprintf("Removed duplicate incoming %q", name), nil
+
+	case "replace_library":
+		updated, archivedPath, err := s.pipeline.ReplaceLibraryWithIncoming(ctx, incomingForgeID)
+		if err != nil {
+			return "", err
+		}
+		s.bus.Publish(jobs.Event{Type: jobs.EventBookUpdated, ForgeID: updated.ForgeID})
+		if archivedPath != "" {
+			return fmt.Sprintf("Archived old library copy of %q and queued incoming replacement", name), nil
+		}
+		return fmt.Sprintf("Removed old library record for %q — incoming copy ready", name), nil
+
+	case "keep_both":
+		inc.DuplicateOf = ""
+		if _, err := s.store.UpdateBook(ctx, inc); err != nil {
+			return "", err
+		}
+		s.bus.Publish(jobs.Event{Type: jobs.EventBookUpdated, ForgeID: inc.ForgeID})
+		return fmt.Sprintf("Cleared duplicate flag on %q (keeping both copies)", name), nil
+
+	default:
+		return "", fmt.Errorf("unknown duplicate action %q", action)
+	}
 }
 
 // --- Shared book edit, readiness, and manual Audible lookup logic ---

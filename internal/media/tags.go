@@ -200,19 +200,10 @@ func WriteTags(ctx context.Context, path string, patch TagPatch, safe bool) (bef
 
 	switch extKind(path) {
 	case "mp4":
-		err = identity.SafeModifyFile(
-			path,
-			safe,
-			func(p string) error { return writeMP4Tags(p, target) },
-			func(p string) error { _, err := readMP4TagsNative(p); return err },
-		)
-		if err != nil {
-			// Fallback for 64-bit chunk-offset (co64) or non-standard MP4/M4B files
-			// where go-mp4tag fails (e.g. "moov.trak.mdia.minf.stbl.stco box not present").
-			if ffErr := writeMP4TagsFFmpeg(ctx, path, target); ffErr == nil {
-				err = nil
-			}
-		}
+		// Rewrite moov.udta.meta.ilst directly in pure Go, shifting BOTH stco and
+		// co64 offsets across every trak (audio + QuickTime chapter text tracks)
+		// while preserving embedded cover art (covr) and Nero chpl chapters intact.
+		err = writeMP4Atoms(path, &target, nil, 0)
 	case "mp3":
 		err = identity.SafeModifyFile(
 			path,
@@ -261,16 +252,71 @@ func extKind(path string) string {
 // --- MP4 / M4B ---
 
 func readMP4Tags(ctx context.Context, path string) (Metadata, error) {
-	m, err := readMP4TagsNative(path)
-	if err == nil {
-		return m, nil
-	}
-	// Fallback to ffprobe for 64-bit chunk-offset (co64) or fre:ac M4B containers
-	// that go-mp4tag cannot parse (e.g. "stco box not present").
+	// Prefer ffprobe when available because it handles 64-bit co64 containers,
+	// QuickTime meta/keys custom atoms (written by ffmpeg -movflags use_metadata_tags),
+	// and iTunes freeform ---- atoms identically to Audiobookshelf.
 	if ffMeta, ffErr := readOGGTags(ctx, path); ffErr == nil {
+		// Merge any iTunes custom fields (e.g. Narrator atom) if native mp4tag sees more.
+		if nat, natErr := readMP4TagsNative(path); natErr == nil {
+			ffMeta = mergeMetadataFallback(ffMeta, nat)
+		}
 		return ffMeta, nil
 	}
-	return Metadata{}, err
+	return readMP4TagsNative(path)
+}
+
+func mergeMetadataFallback(primary, fallback Metadata) Metadata {
+	out := primary
+	if out.ForgeID == "" {
+		out.ForgeID = fallback.ForgeID
+	}
+	if out.Author == "" {
+		out.Author = fallback.Author
+	}
+	if out.AlbumArtist == "" {
+		out.AlbumArtist = fallback.AlbumArtist
+	}
+	if out.Title == "" {
+		out.Title = fallback.Title
+	}
+	if out.Album == "" {
+		out.Album = fallback.Album
+	}
+	if out.Subtitle == "" {
+		out.Subtitle = fallback.Subtitle
+	}
+	if out.Series == "" {
+		out.Series = fallback.Series
+	}
+	if out.SeriesIndex == "" {
+		out.SeriesIndex = fallback.SeriesIndex
+	}
+	if out.Narrator == "" {
+		out.Narrator = fallback.Narrator
+	}
+	if out.Year == nil && fallback.Year != nil {
+		y := *fallback.Year
+		out.Year = &y
+	}
+	if out.Genre == "" {
+		out.Genre = fallback.Genre
+	}
+	if out.Publisher == "" {
+		out.Publisher = fallback.Publisher
+	}
+	if out.Language == "" {
+		out.Language = fallback.Language
+	}
+	if out.AudibleASIN == "" {
+		out.AudibleASIN = fallback.AudibleASIN
+	}
+	if out.AudibleLocale == "" {
+		out.AudibleLocale = fallback.AudibleLocale
+	}
+	if out.Comment == "" {
+		out.Comment = fallback.Comment
+	}
+	return out
 }
 
 func readMP4TagsNative(path string) (Metadata, error) {
@@ -337,7 +383,7 @@ func writeMP4TagsFFmpeg(ctx context.Context, path string, target Metadata) error
 	tagPairs := map[string]string{
 		identity.ForgeIDTagName: target.ForgeID,
 		"artist":                target.Author,
-		"album_artist":          firstNonEmpty(target.AlbumArtist, target.Author),
+		"album_artist":          target.AlbumArtist,
 		"title":                 target.Title,
 		"album":                 target.Album,
 		tagSubtitle:             target.Subtitle,
@@ -350,13 +396,16 @@ func writeMP4TagsFFmpeg(ctx context.Context, path string, target Metadata) error
 		"publisher":             target.Publisher,
 		tagLanguage:             target.Language,
 		tagAudibleASIN:          target.AudibleASIN,
+		"ASIN":                  "", // clear legacy alias so AUDIBLE_ASIN is authoritative
 		"comment":               target.Comment,
+		"description":           target.Comment,
 	}
 
 	args := []string{
 		"-y", "-v", "error",
 		"-i", path,
-		"-map", "0",
+		"-map", "0:a",
+		"-map", "0:v?",
 		"-map_chapters", "0",
 		"-c", "copy",
 		"-movflags", "+faststart+use_metadata_tags",

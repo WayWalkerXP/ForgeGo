@@ -17,7 +17,20 @@
   </td>
   <td class="col-id" title="{{.ForgeID}}">{{.ShortID}}</td>
   <td class="col-status" {{if .RuntimeWarning}}title="{{.RuntimeWarning}}"{{end}}>
-    <span class="badge {{.StatusClass}}">{{.StatusLabel}}</span>
+    {{if .IsDuplicate}}
+      <button type="button"
+              class="badge badge-duplicate badge-btn"
+              onclick="forgeRememberSelection('{{.ForgeID}}')"
+              hx-get="/ui/books/{{.ForgeID}}/duplicate"
+              hx-target="#modal-root"
+              hx-swap="innerHTML"
+              title="Matches an existing book in your Library — click to compare side-by-side">Duplicate</button>
+      {{if ne .IncomingStatus "duplicate"}}
+        <span class="badge {{.StatusClass}}" style="margin-left:3px;">{{.StatusLabel}}</span>
+      {{end}}
+    {{else}}
+      <span class="badge {{.StatusClass}}">{{.StatusLabel}}</span>
+    {{end}}
     {{if .ConfidenceText}}<span class="muted" style="font-size:10px;margin-left:3px;">{{.ConfidenceText}}</span>{{end}}
   </td>
   <td class="col-author" title="{{.Author}}">

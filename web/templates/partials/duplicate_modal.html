@@ -1,0 +1,146 @@
+{{define "duplicate_modal"}}
+<div class="modal-backdrop" onclick="if (event.target === this) forgeCloseModal()">
+  <div class="modal-dialog" role="dialog" aria-modal="true" data-forge-id="{{.Incoming.Book.ForgeID}}" data-tab="incoming">
+    <div class="modal-header">
+      <div>
+        <h2 class="modal-title">
+          Duplicate Book Comparison — {{if .Incoming.Book.Title}}{{.Incoming.Book.Title}}{{else}}{{.Library.Book.Title}}{{end}}
+        </h2>
+        <div class="muted" style="font-size: 11px;">
+          <span class="badge badge-duplicate">{{.MatchReason}}</span>
+          · Library <span title="{{.Library.Book.ForgeID}}">{{.Library.ShortID}}</span> vs Incoming <span title="{{.Incoming.Book.ForgeID}}">{{.Incoming.ShortID}}</span>
+        </div>
+      </div>
+      <div class="modal-header-actions">
+        <button type="button" class="btn btn-xs" onclick="forgeCloseModal()" title="Close (Esc)">✕</button>
+      </div>
+    </div>
+
+    <div id="modal-error"></div>
+
+    <div id="modal-body" class="modal-body">
+      {{if not .Library.ExistsOnDisk}}
+        <div class="notice notice-warn" style="margin-bottom: 10px;">
+          <strong>Library file is missing on disk!</strong> If you deleted the library file to re-process this book, click <strong>Replace Library Copy</strong> below to clear the old library record and queue this incoming copy.
+        </div>
+      {{end}}
+
+      <div class="compare-covers">
+        <div class="compare-cover-col">
+          <div class="compare-col-title">
+            LIBRARY FILE ({{.Library.ShortID}})
+            {{if .Library.ExistsOnDisk}}
+              <span class="badge badge-shelved" style="margin-left:6px;">On disk</span>
+            {{else}}
+              <span class="badge badge-failed" style="margin-left:6px;">Missing on disk</span>
+            {{end}}
+          </div>
+          <div style="display:flex;gap:12px;align-items:flex-start;">
+            <div class="cover-stack">
+              <div class="cover-box cover-box-sm">
+                <img src="/api/books/{{.Library.Book.ForgeID}}/cover"
+                     alt="Library cover"
+                     class="cover-img"
+                     onload="if (this.naturalWidth > 0) this.closest('.cover-stack').querySelector('.cover-res').textContent = this.naturalWidth + '×' + this.naturalHeight;"
+                     onerror="this.style.display='none'; this.nextElementSibling.style.display='flex'; this.closest('.cover-stack').querySelector('.cover-res').textContent = '';">
+                <div class="cover-placeholder" style="display:none;">No Cover</div>
+              </div>
+              <div class="cover-res"></div>
+            </div>
+            <div style="font-size:11px;">
+              <div><strong>{{if .Library.Book.Title}}{{.Library.Book.Title}}{{else}}<em>(no title)</em>{{end}}</strong></div>
+              <div class="muted">{{.Library.Book.Author}}</div>
+              <div style="margin-top:4px;">{{.Library.Book.Format}} · <strong>{{.Library.AudioDisplay}}</strong> · {{.Library.DurationDisplay}} · {{.Library.SizeDisplay}}</div>
+              <div class="muted">{{.Library.TrackSummary}}</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="compare-cover-col">
+          <div class="compare-col-title">
+            INCOMING FILE ({{.Incoming.ShortID}})
+            {{if .Incoming.ExistsOnDisk}}
+              <span class="badge badge-incoming" style="margin-left:6px;">Incoming</span>
+            {{else}}
+              <span class="badge badge-failed" style="margin-left:6px;">Missing</span>
+            {{end}}
+          </div>
+          <div style="display:flex;gap:12px;align-items:flex-start;">
+            <div class="cover-stack">
+              <div class="cover-box cover-box-sm">
+                <img src="/api/books/{{.Incoming.Book.ForgeID}}/cover"
+                     alt="Incoming cover"
+                     class="cover-img"
+                     onload="if (this.naturalWidth > 0) this.closest('.cover-stack').querySelector('.cover-res').textContent = this.naturalWidth + '×' + this.naturalHeight;"
+                     onerror="this.style.display='none'; this.nextElementSibling.style.display='flex'; this.closest('.cover-stack').querySelector('.cover-res').textContent = '';">
+                <div class="cover-placeholder" style="display:none;">No Cover</div>
+              </div>
+              <div class="cover-res"></div>
+            </div>
+            <div style="font-size:11px;">
+              <div><strong>{{if .Incoming.Book.Title}}{{.Incoming.Book.Title}}{{else}}<em>(no title)</em>{{end}}</strong></div>
+              <div class="muted">{{.Incoming.Book.Author}}</div>
+              <div style="margin-top:4px;">{{.Incoming.Book.Format}} · <strong>{{.Incoming.AudioDisplay}}</strong> · {{.Incoming.DurationDisplay}} · {{.Incoming.SizeDisplay}}</div>
+              <div class="muted">{{.Incoming.TrackSummary}}</div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <table class="diff-table" style="margin-top: 10px;">
+        <thead>
+          <tr>
+            <th style="width: 110px;">Field</th>
+            <th style="width: 44%;">Library Copy</th>
+            <th>Incoming Copy</th>
+          </tr>
+        </thead>
+        <tbody>
+          {{range .Rows}}
+          <tr class="{{if .Changed}}diff-changed{{end}}">
+            <td><strong>{{.Label}}</strong></td>
+            <td class="{{if .Changed}}diff-old{{else}}muted{{end}}" style="word-break:break-word;">
+              {{if .LibVal}}{{.LibVal}}{{else}}<em>(empty)</em>{{end}}
+            </td>
+            <td class="{{if .Changed}}diff-new{{else}}muted{{end}}" style="word-break:break-word;">
+              {{if .IncVal}}{{.IncVal}}{{else}}<em>(empty)</em>{{end}}
+            </td>
+          </tr>
+          {{end}}
+        </tbody>
+      </table>
+
+      <form id="duplicate-resolve-form"
+            data-save-form="true"
+            data-is-library="false"
+            hx-post="/ui/books/{{.Incoming.Book.ForgeID}}/duplicate/resolve"
+            hx-target="#modal-root"
+            hx-swap="innerHTML">
+        <div class="modal-footer">
+          <div style="display:flex;align-items:center;gap:8px;">
+            <button type="button" class="btn" onclick="forgeCloseModal()">Cancel</button>
+            <span class="modal-saving-hint" aria-live="polite"></span>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button type="submit" name="action" value="discard_incoming" class="btn btn-danger"
+                    data-busy-label="Moving…"
+                    title="Move the incoming copy into duplicates_dir and keep the Library book">
+              Keep Library (Move Incoming to Duplicates)
+            </button>
+            <button type="submit" name="action" value="keep_both" class="btn"
+                    data-busy-label="Updating…"
+                    title="Clear the duplicate flag and keep both copies as separate books">
+              Not a Duplicate
+            </button>
+            <button type="submit" name="action" value="replace_library" class="btn btn-ok"
+                    data-busy-label="Replacing…"
+                    title="Archive the old Library file (if present), clear its DB record, and queue this Incoming copy">
+              Replace Library Copy
+            </button>
+          </div>
+        </div>
+      </form>
+    </div>
+  </div>
+</div>
+{{end}}

@@ -2,6 +2,7 @@ package media
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os/exec"
 	"path/filepath"
@@ -93,5 +94,123 @@ func TestConvertToM4B_SingleAndMultiTrack(t *testing.T) {
 		OutputPath: outMulti,
 	}, nil); !errors.Is(err, ErrConvertFailed) {
 		t.Fatalf("overwrite attempt err = %v, want ErrConvertFailed", err)
+	}
+}
+
+func TestConvertToM4B_PreservesEmbeddedTrackTitlesAfterTagWrite(t *testing.T) {
+	t.Parallel()
+	if _, err := exec.LookPath("ffmpeg"); err != nil {
+		t.Skip("ffmpeg not available")
+	}
+
+	ctx := context.Background()
+	dir := t.TempDir()
+
+	// Create a valid tiny JPEG cover image via ffmpeg.
+	coverPath := filepath.Join(dir, "cover.jpg")
+	if out, err := exec.Command("ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "color=c=blue:s=64x64:d=1", "-frames:v", "1", coverPath).CombinedOutput(); err != nil {
+		t.Fatalf("generating cover jpeg: %v (%s)", err, string(out))
+	}
+
+	genTaggedMP3 := func(filename, album, trackTitle string, withCover bool) string {
+		p := filepath.Join(dir, filename)
+		args := []string{
+			"-y", "-v", "error",
+			"-f", "lavfi", "-i", "anullsrc=r=44100:cl=mono",
+		}
+		if withCover {
+			args = append(args, "-i", coverPath, "-map", "0:a", "-map", "1:v", "-c:v", "copy", "-id3v2_version", "3", "-metadata:s:v", "title=Album cover", "-metadata:s:v", "comment=Cover (front)")
+		}
+		args = append(args,
+			"-t", "1",
+			"-c:a", "libmp3lame", "-b:a", "64k",
+			"-metadata", "album="+album,
+			"-metadata", "title="+trackTitle,
+			"-metadata", "artist=Craig A. Reed",
+			p,
+		)
+		if out, err := exec.Command("ffmpeg", args...).CombinedOutput(); err != nil {
+			t.Fatalf("generating %s: %v (%s)", filename, err, string(out))
+		}
+		return p
+	}
+
+	t1 := genTaggedMP3("BattleTech - Book - 01.mp3", "Elements of Treason", "Intro", true)
+	t2 := genTaggedMP3("BattleTech - Book - 02.mp3", "Elements of Treason", "Part 1, Chapter 1", false)
+	t3 := genTaggedMP3("BattleTech - Book - 03.mp3", "Elements of Treason", "Chapter 2", false)
+
+	outM4B := filepath.Join(dir, "Elements.m4b")
+	if _, err := ConvertToM4B(ctx, ConvertRequest{
+		Inputs:         []string{t1, t2, t3},
+		OutputPath:     outM4B,
+		BitrateKbps:    64,
+		Channels:       1,
+		PreferredCodec: "aac",
+		FallbackCodec:  "aac",
+	}, nil); err != nil {
+		t.Fatalf("ConvertToM4B: %v", err)
+	}
+
+	// Simulate post-conversion WriteTags (as pipeline.go does) to verify BOTH chapters AND cover survive intact.
+	forgeID := "0195a1b2-c3d4-7e5f-8901-23456789abcd"
+	titleStr := "Elements of Treason"
+	authorStr := "Craig A. Reed"
+	seriesStr := "BattleTech"
+	seriesIdx := "1"
+	asinStr := "B0HSSZSCK8"
+	if _, _, err := WriteTags(ctx, outM4B, TagPatch{
+		ForgeID:     &forgeID,
+		Title:       &titleStr,
+		Album:       &titleStr,
+		Author:      &authorStr,
+		Series:      &seriesStr,
+		SeriesIndex: &seriesIdx,
+		AudibleASIN: &asinStr,
+	}, true); err != nil {
+		t.Fatalf("WriteTags: %v", err)
+	}
+
+	// 1. Verify chapters survived with exact embedded track titles.
+	out, err := exec.Command("ffprobe", "-v", "error", "-print_format", "json", "-show_chapters", outM4B).Output()
+	if err != nil {
+		t.Fatalf("ffprobe chapters: %v", err)
+	}
+	var parsed struct {
+		Chapters []struct {
+			Tags map[string]string `json:"tags"`
+		} `json:"chapters"`
+	}
+	if err := json.Unmarshal(out, &parsed); err != nil {
+		t.Fatalf("unmarshal chapters: %v", err)
+	}
+
+	want := []string{"Intro", "Part 1, Chapter 1", "Chapter 2"}
+	if len(parsed.Chapters) != len(want) {
+		t.Fatalf("chapter count = %d, want %d", len(parsed.Chapters), len(want))
+	}
+	for i, w := range want {
+		got := parsed.Chapters[i].Tags["title"]
+		if got != w {
+			t.Errorf("chapter[%d] title = %q, want %q", i, got, w)
+		}
+	}
+
+	// 2. Verify embedded cover art survived WriteTags intact.
+	covBytes, covMIME, err := ExtractCover(ctx, outM4B)
+	if err != nil || len(covBytes) == 0 {
+		t.Fatalf("ExtractCover after WriteTags = (%d bytes, %q, err=%v), want embedded cover", len(covBytes), covMIME, err)
+	}
+	probed, err := Probe(ctx, outM4B)
+	if err != nil || probed.Artwork == nil {
+		t.Fatalf("Probe artwork after WriteTags = (%+v, err=%v), want non-nil Artwork", probed.Artwork, err)
+	}
+
+	// 3. Verify custom tags read back cleanly.
+	meta, err := ReadTags(ctx, outM4B)
+	if err != nil {
+		t.Fatalf("ReadTags: %v", err)
+	}
+	if meta.ForgeID != forgeID || meta.Series != seriesStr || meta.AudibleASIN != asinStr {
+		t.Errorf("ReadTags after WriteTags = %+v, want ForgeID=%s Series=%s ASIN=%s", meta, forgeID, seriesStr, asinStr)
 	}
 }

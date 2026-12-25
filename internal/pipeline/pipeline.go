@@ -349,6 +349,7 @@ func (p *Pipeline) ShelveBook(ctx context.Context, forgeID, sourcePath string) (
 	book.IncludeInRun = false
 	book.RuntimeWarning = ""
 	book.UseAudibleCover = false
+	book.DuplicateOf = ""
 	book.TagStamped = true
 	if st, statErr := os.Stat(targetPath); statErr == nil {
 		book.FileSize = st.Size()
@@ -791,6 +792,107 @@ func (p *Pipeline) resolveOrMintForgeID(ctx context.Context, cand Candidate, fin
 		return "", false, err
 	}
 	return id, true, nil
+}
+
+// DiscardIncomingDuplicate moves an incoming duplicate file or folder safely into
+// duplicates_dir (non-destructive) and removes its incoming SQLite record.
+func (p *Pipeline) DiscardIncomingDuplicate(ctx context.Context, incomingForgeID string) (string, error) {
+	book, err := p.store.GetBook(ctx, incomingForgeID)
+	if err != nil {
+		return "", err
+	}
+	if book.Disposition == store.DispositionShelved {
+		return "", errors.New("refusing to discard a shelved library book")
+	}
+
+	var movedTo string
+	if livePath, ok := p.resolveLiveBookPath(ctx, book.ForgeID); ok {
+		dupDir := p.cfg.EffectiveDuplicatesDir(p.cfg.Paths.IncomingDir)
+		if err := os.MkdirAll(dupDir, 0o755); err != nil {
+			return "", fmt.Errorf("creating duplicates directory %q: %w", dupDir, err)
+		}
+		desired := filepath.Join(dupDir, filepath.Base(livePath))
+		setAsidePath, err := CollisionSafePath(desired, nil)
+		if err != nil {
+			return "", err
+		}
+		info, statErr := os.Stat(livePath)
+		if statErr == nil && info.IsDir() {
+			if err := os.Rename(livePath, setAsidePath); err != nil {
+				if err := copyDirVerified(livePath, setAsidePath); err != nil {
+					return "", fmt.Errorf("moving duplicate folder: %w", err)
+				}
+				_ = os.RemoveAll(livePath)
+			}
+		} else {
+			if err := AtomicMove(livePath, setAsidePath); err != nil {
+				return "", fmt.Errorf("moving duplicate file: %w", err)
+			}
+		}
+		movedTo = setAsidePath
+	}
+
+	if err := p.store.DeleteBook(ctx, book.ForgeID); err != nil {
+		return movedTo, err
+	}
+	return movedTo, nil
+}
+
+// ReplaceLibraryWithIncoming retires the existing shelved library copy (archiving
+// the file if it still exists on disk and deleting its old DB entry), clears the
+// duplicate link on the incoming copy, and marks the incoming book ready if its
+// core Author/Title metadata is valid.
+func (p *Pipeline) ReplaceLibraryWithIncoming(ctx context.Context, incomingForgeID string) (store.Book, string, error) {
+	inc, err := p.store.GetBook(ctx, incomingForgeID)
+	if err != nil {
+		return store.Book{}, "", err
+	}
+	if inc.DuplicateOf == "" {
+		return inc, "", nil
+	}
+
+	var archivedPath string
+	if lib, err := p.store.GetBook(ctx, inc.DuplicateOf); err == nil {
+		if libPath, ok := p.resolveLiveBookPath(ctx, lib.ForgeID); ok {
+			destRoot := p.cfg.Paths.ArchiveDir
+			if destRoot == "" {
+				destRoot = p.cfg.EffectiveDuplicatesDir(p.cfg.Paths.IncomingDir)
+			}
+			if destRoot != "" {
+				if err := os.MkdirAll(destRoot, 0o755); err != nil {
+					return store.Book{}, "", fmt.Errorf("ensuring archive dir %q: %w", destRoot, err)
+				}
+				desired := filepath.Join(destRoot, filepath.Base(libPath))
+				target, err := CollisionSafePath(desired, nil)
+				if err != nil {
+					return store.Book{}, "", err
+				}
+				if err := AtomicMove(libPath, target); err != nil {
+					return store.Book{}, "", fmt.Errorf("archiving replaced library book: %w", err)
+				}
+				archivedPath = target
+			}
+			// Remove old .forge_id sidecar and any now-empty book parent folders.
+			_ = os.Remove(identity.SidecarPath(filepath.Dir(libPath)))
+			if p.cfg.Paths.LibraryDir != "" {
+				removeEmptyParents(filepath.Dir(libPath), p.cfg.Paths.LibraryDir)
+			}
+		}
+		_ = p.store.ClearDuplicateLinks(ctx, lib.ForgeID)
+		if delErr := p.store.DeleteBook(ctx, lib.ForgeID); delErr != nil && !errors.Is(delErr, store.ErrNotFound) {
+			return store.Book{}, archivedPath, delErr
+		}
+	}
+
+	inc.DuplicateOf = ""
+	if HasValidCoreMetadata(inc.Author, inc.Title) {
+		inc.IncludeInRun = true
+	}
+	updated, err := p.store.UpdateBook(ctx, inc)
+	if err != nil {
+		return store.Book{}, archivedPath, err
+	}
+	return updated, archivedPath, nil
 }
 
 func (p *Pipeline) handleDuplicateConflict(ctx context.Context, forgeID, existingPath string, cand Candidate) (store.DuplicateConflict, error) {
