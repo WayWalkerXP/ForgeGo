@@ -1,0 +1,69 @@
+{{define "archive_rows"}}
+{{if not .}}
+<tr>
+  <td colspan="9" class="empty-state">No archived originals sitting in <code>archive_dir</code>. Converted sources will appear here after pipeline runs.</td>
+</tr>
+{{else}}
+{{range .}}
+<tr data-row="arch-{{.EntryID}}">
+  <td class="col-arch-reviewed">
+    <button class="btn-ready {{if .Reviewed}}is-on{{end}}"
+            type="button"
+            title="{{if .Reviewed}}Reviewed (included in Delete Reviewed — click to unmark){{else}}Mark as reviewed for deletion{{end}}"
+            hx-post="/ui/archive/{{.EntryID}}/reviewed"
+            hx-target="#modal-root"
+            hx-swap="innerHTML">{{if .Reviewed}}✓{{else}}○{{end}}</button>
+  </td>
+  <td class="col-arch-path" title="{{.RelPath}}">{{.RelPath}}</td>
+  <td class="col-arch-fmt muted">{{.ArchiveSummary}}</td>
+  <td class="col-arch-size muted" style="text-align: right;">{{.ArchiveSize}}</td>
+  <td class="col-arch-book" title="{{if .HasMatchedBook}}{{.BookAuthor}}{{if and .BookAuthor .BookTitle}} — {{end}}{{.BookTitle}} ({{.ForgeID}}){{else}}No matched book in SQLite{{end}}">
+    {{if .HasMatchedBook}}
+      <span class="muted" style="font-size:10px;margin-right:4px;" title="{{.ForgeID}}">{{.ShortID}}</span>
+      <span style="color: var(--fg0);">{{.BookTitle}}</span>
+      {{if .BookAuthor}}<span class="muted"> · {{.BookAuthor}}</span>{{end}}
+    {{else}}
+      <span class="muted"><em>(unmatched)</em></span>
+    {{end}}
+  </td>
+  <td class="col-arch-shelved" title="{{.ShelvedTooltip}}">
+    <span class="badge {{.ShelvedClass}}">{{.ShelvedLabel}}</span>
+  </td>
+  <td class="col-arch-m4b" {{if .HasM4BCheck}}title="{{.M4BTooltip}}"{{end}}>
+    {{if .HasM4BCheck}}
+      <span class="badge {{.M4BClass}}">{{.M4BLabel}}</span>
+    {{else}}
+      <span class="muted">—</span>
+    {{end}}
+  </td>
+  <td class="col-arch-info muted" title="{{.ShelvedSummary}}">
+    {{if .ShelvedSummary}}{{.ShelvedSummary}}{{else}}—{{end}}
+  </td>
+  <td class="col-arch-actions">
+    <button class="btn btn-xs btn-play"
+            type="button"
+            {{if .CanPlay}}
+              title="Play shelved M4B"
+              onclick="openPlayer('{{.ForgeID}}')"
+            {{else}}
+              disabled
+              title="Shelved file unavailable"
+            {{end}}>▶</button>
+    <button class="btn btn-xs"
+            type="button"
+            title="Compare archived vs. shelved metadata side-by-side"
+            hx-get="/ui/archive/{{.EntryID}}/compare"
+            hx-target="#modal-root"
+            hx-swap="innerHTML">Compare</button>
+    <button class="btn btn-xs btn-danger"
+            type="button"
+            title="Permanently delete copy in archive_dir"
+            hx-post="/ui/archive/{{.EntryID}}/delete"
+            hx-target="#modal-root"
+            hx-swap="innerHTML"
+            hx-confirm="{{.DeleteConfirm}}">Delete</button>
+  </td>
+</tr>
+{{end}}
+{{end}}
+{{end}}

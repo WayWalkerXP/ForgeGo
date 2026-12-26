@@ -1,0 +1,81 @@
+{{define "archive_reviewed_button"}}
+<button id="btn-delete-reviewed-archive"
+        type="button"
+        class="btn btn-danger"
+        {{if eq .Count 0}}
+          disabled
+          title="Mark archived items as reviewed (✓) to enable batch deletion"
+        {{else}}
+          title="Permanently delete all reviewed items from archive_dir"
+          hx-post="/ui/archive/delete-reviewed"
+          hx-target="#modal-root"
+          hx-swap="innerHTML"
+          hx-confirm="{{.ConfirmMsg}}"
+        {{end}}>
+  Delete Reviewed{{if gt .Count 0}} ({{.Count}} · {{.SizeDisplay}}){{end}}
+</button>
+{{end}}
+
+{{define "archive_view"}}
+<div class="toolbar">
+  <div class="toolbar-group">
+    <form id="book-filter-form"
+          class="toolbar-group"
+          hx-get="/ui/archive/table"
+          hx-target="#archive-table-body"
+          hx-trigger="input changed delay:200ms from:#book-search, change from:#archive-status, forgeSortChanged from:body"
+          onsubmit="return false;">
+      <input id="book-search" type="text" name="q" value="{{.Search}}" placeholder="Filter archived path, author, title, ASIN, FORGE_ID… (/)" style="width: 340px;">
+      <select id="archive-status" name="status">
+        <option value="">All archived</option>
+        <option value="reviewed" {{if eq .StatusFilter "reviewed"}}selected{{end}}>reviewed</option>
+        <option value="verified" {{if eq .StatusFilter "verified"}}selected{{end}}>verified (shelved + valid M4B)</option>
+        <option value="attention" {{if eq .StatusFilter "attention"}}selected{{end}}>needs attention</option>
+      </select>
+      <input id="book-sort" type="hidden" name="sort" value="{{.SortBy}}">
+      <input id="book-dir" type="hidden" name="dir" value="{{.SortDir}}">
+    </form>
+    <div id="archive-reviewed-actions" class="toolbar-group">
+      {{template "archive_reviewed_button" .ArchiveReviewed}}
+    </div>
+  </div>
+  <div class="toolbar-group">
+    <span id="archive-count-summary" class="muted">{{.CountSummary}}</span>
+    {{if .ArchiveDirPath}}
+      <span class="muted" title="Configured paths.archive_dir">· <code>{{.ArchiveDirPath}}</code></span>
+    {{end}}
+    <span class="muted"><span class="kbd">/</span> search · <span class="kbd">j</span>/<span class="kbd">k</span> select</span>
+  </div>
+</div>
+
+{{if not .ArchiveDirConfigured}}
+  <div class="empty-state">
+    <code>paths.archive_dir</code> is not configured in <code>config.yaml</code>. Configure an archive directory to keep converted originals here for verification before cleanup.
+  </div>
+{{else}}
+<div class="table-wrap"
+     hx-get="/ui/archive/table"
+     hx-include="#book-search,#archive-status,#book-sort,#book-dir"
+     hx-trigger="sse:book.updated, sse:operation.recorded, sse:operation.reverted, forgeArchiveUpdated from:body"
+     hx-target="#archive-table-body">
+  <table class="dense">
+    <thead>
+      <tr>
+        <th class="col-arch-reviewed sortable" data-sort="reviewed" onclick="forgeToggleSort(this)" title="Reviewed and marked for batch deletion (click to sort)">Reviewed<span class="sort-ind"></span></th>
+        <th class="col-arch-path sortable" data-sort="archive" onclick="forgeToggleSort(this)">Archived Source<span class="sort-ind"></span></th>
+        <th class="col-arch-fmt">Source Fmt</th>
+        <th class="col-arch-size sortable" data-sort="size" onclick="forgeToggleSort(this)" style="text-align: right;">Arch Size<span class="sort-ind"></span></th>
+        <th class="col-arch-book sortable" data-sort="book" onclick="forgeToggleSort(this)">Shelved Book<span class="sort-ind"></span></th>
+        <th class="col-arch-shelved sortable" data-sort="shelved" onclick="forgeToggleSort(this)">Shelved Copy<span class="sort-ind"></span></th>
+        <th class="col-arch-m4b sortable" data-sort="m4b" onclick="forgeToggleSort(this)" title="Pure-Go ISO-BMFF M4B container integrity verification">M4B Integrity<span class="sort-ind"></span></th>
+        <th class="col-arch-info">Shelved Info</th>
+        <th class="col-arch-actions">Actions</th>
+      </tr>
+    </thead>
+    <tbody id="archive-table-body">
+      {{template "archive_rows" .ArchiveRows}}
+    </tbody>
+  </table>
+</div>
+{{end}}
+{{end}}

@@ -217,6 +217,13 @@
     }
   });
 
+  document.body.addEventListener("forgeArchiveCount", function (e) {
+    const el = document.getElementById("archive-count-summary");
+    if (el && e.detail && typeof e.detail.text === "string") {
+      el.textContent = e.detail.text;
+    }
+  });
+
   document.body.addEventListener("htmx:afterSwap", function (e) {
     const target = e.detail && e.detail.target;
     if (target && target.id === "delete-modal-root") {

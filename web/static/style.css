@@ -573,6 +573,16 @@ button.badge-btn:hover {
 .col-ready { width: 46px; text-align: center; }
 .col-actions-wide { width: 206px; text-align: right; white-space: nowrap; }
 
+.col-arch-reviewed { width: 74px; text-align: center; }
+.col-arch-path { width: 22%; color: var(--fg0); }
+.col-arch-fmt { width: 100px; }
+.col-arch-size { width: 82px; }
+.col-arch-book { width: 21%; }
+.col-arch-shelved { width: 112px; }
+.col-arch-m4b { width: 104px; }
+.col-arch-info { width: 165px; }
+.col-arch-actions { width: 162px; text-align: right; white-space: nowrap; }
+
 .btn-play {
   padding: 1px 5px;
   color: var(--green);

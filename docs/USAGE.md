@@ -87,9 +87,13 @@ The Web UI is served at `http://<host>:<port>/` with a **Gruvbox Dark** default 
    - Right pane shows reasoning, prompt version, side-by-side **Current vs. Editable Proposed** field diffs, and action buttons (including **Acknowledge & Clear** for resolved items).
    - Shortcuts: `j` / `k` next/previous proposal, `a` Approve & Apply (including any inline edits you typed), `r` Reject, `u` Revert an applied proposal, `d` Acknowledge & Clear.
 3. **Jobs & History (`/jobs`):**
-   - **Live Job Queue:** Real-time SSE progress bars (`queued`/`running`/`done`/`failed`/`cancelled`) with **Cancel** buttons.
+   - **Live Job Queue:** Real-time SSE progress bars (`queued`/`running`/`done`/`failed`/`cancelled`), per-book progress, `Started` / `End` / live `Duration`, error details, and **Cancel** buttons.
    - **Operations History:** Audit trail of every `tag_write`, `move`, `convert`, `ai_apply`, and `revert` operation with one-click **Revert**.
-4. **Settings (`/settings`):**
+4. **Archive (`/archive`):**
+   - Lists converted original files/folders (and processed `.zip`/`.tar` archives) sitting in `paths.archive_dir` alongside their matched shelved Library book.
+   - Confirms on-disk existence of the shelved copy (**✓ Shelved** / **Missing on Disk** / **Not Shelved**) and verifies `.m4b` container integrity via pure-Go ISO-BMFF structural checks (**✓ Valid M4B** / **✕ Invalid M4B**).
+   - Provides a leftmost **Reviewed** (`○`/`✓`) toggle persisted in SQLite with a **Delete Reviewed** toolbar button for batch cleanup, per-row **▶** playback of the shelved `.m4b`, side-by-side **Compare** modal (live tags, cover art resolution, codec/bitrate/channels, chapters, duration, and file size), and per-row **Delete** to remove only the archived copy in `archive_dir` once verified.
+5. **Settings (`/settings`):**
    - Enable/disable AI cleanup, choose active and fallback providers (`local` OpenAI-compatible and/or `gemini`), and tune `auto_apply_threshold`.
    - Enter endpoint URL + API key, then click **Fetch Models** to query the live `/v1/models` or Gemini `/v1beta/models` endpoint and choose a model from the populated dropdown.
    - Shows which cross-platform secret backend (`keyring` or `encrypted_file`) holds your API keys, with a **Clear** button to remove saved keys.

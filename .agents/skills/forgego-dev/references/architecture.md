@@ -21,7 +21,7 @@
 
 ## SQLite Schema & Migrations (`internal/store/migrations/`)
 
-Current schema version: **v6**.
+Current schema version: **v7**.
 
 1. `0001_initial.sql`: `books`, `book_artifacts`, `operations_log`, `ai_proposals`, `jobs`, `conflicts`.
 2. `0002_audible_and_prompts.sql`: `audible_cache`, `prompt_versions`.
@@ -29,6 +29,7 @@ Current schema version: **v6**.
 4. `0004_audio_stream_info.sql`: `bitrate_kbps`, `channels` on `books`.
 5. `0005_duplicate_link.sql`: `duplicate_of` column + index on `books`.
 6. `0006_proposal_acknowledged.sql`: `acknowledged_at` column + inbox index on `ai_proposals`.
+7. `0007_archive_reviewed.sql`: `archive_reviews` table tracking archived entries marked reviewed for batch deletion.
 
 ### Book Dispositions (`store.Disposition`)
 
@@ -51,7 +52,7 @@ Current schema version: **v6**.
 ## HTTP, API & HTMX Surface (`internal/api/server.go`)
 
 - **Web UI pages**:
-  - `GET /` (Incoming), `GET /library`, `GET /review`, `GET /jobs`, `GET /settings`, `GET /favicon.ico`
+  - `GET /` (Incoming), `GET /library`, `GET /review`, `GET /jobs`, `GET /archive`, `GET /settings`, `GET /favicon.ico`
 - **REST API**:
   - `GET /api/health`, `GET /api/events` (SSE)
   - `GET /api/books`, `GET /api/books/{id}`, `GET /api/books/{id}/cover`, `GET /api/audio/{id}`
@@ -62,12 +63,14 @@ Current schema version: **v6**.
   - `GET /api/jobs`, `POST /api/jobs/{id}/cancel`
   - `POST /api/pipeline/{scan,run}`, `POST /api/library/sync`
   - `GET /api/operations`, `POST /api/operations/{id}/revert`
+  - `GET /api/archive`, `GET /api/archive/{id}/cover`, `POST /api/archive/{id}/reviewed`, `POST /api/archive/delete-reviewed`, `DELETE /api/archive/{id}`
   - `GET/PUT /api/settings`, `POST /api/settings/models`, `GET/POST /api/prompts`
 - **HTMX fragments**:
   - `/ui/nav/counts`, `/ui/incoming/table`, `/ui/books/table`, `/ui/player/{id}`
   - `/ui/books/{id}/{modal,metadata,ready,audible/search,audible/compare,duplicate,duplicate/resolve,clean,delete,delete-confirm,delete-file}`
   - `/ui/proposals/{list,acknowledge-resolved,{id},{id}/approve,{id}/reject,{id}/revert,{id}/acknowledge}`
   - `/ui/jobs/{table,{id}/cancel}`, `/ui/operations/{table,{id}/revert}`
+  - `/ui/archive/{table,delete-reviewed,{id}/compare,{id}/reviewed,{id}/delete}`
   - `/ui/settings/{save,clear-key,models,prompt}`
   - `/ui/actions/{scan,run,library-sync}`
 

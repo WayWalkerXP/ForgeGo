@@ -1,0 +1,472 @@
+package pipeline
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/waywalkerxp/forgego/internal/identity"
+	"github.com/waywalkerxp/forgego/internal/media"
+	"github.com/waywalkerxp/forgego/internal/store"
+)
+
+// ArchiveEntry represents one archived original file, multi-track folder, or
+// raw archive (.zip/.tar) sitting in archive_dir alongside its matched shelved copy.
+type ArchiveEntry struct {
+	EntryID       string
+	RelPath       string
+	AbsPath       string
+	IsFolder      bool
+	IsArchiveFile bool
+	Files         []string
+	Format        string
+	TrackCount    int
+	TotalBytes    int64
+	ModTime       time.Time
+	Reviewed      bool
+	MatchedBook   *store.Book
+	MatchSource   string
+	ShelvedPath   string
+	ShelvedExists bool
+}
+
+// ArchiveEntryID computes a deterministic opaque identifier for a slash-normalized
+// relative path inside archive_dir so HTTP clients never pass raw filesystem paths.
+func ArchiveEntryID(relPath string) string {
+	sum := sha256.Sum256([]byte(filepath.ToSlash(strings.TrimSpace(relPath))))
+	return hex.EncodeToString(sum[:8])
+}
+
+// CountArchiveEntries returns a fast count of archived audiobooks and raw archives
+// currently present in archive_dir (returns 0 if unconfigured or missing).
+func (p *Pipeline) CountArchiveEntries() int {
+	archiveDir := strings.TrimSpace(p.cfg.Paths.ArchiveDir)
+	if archiveDir == "" {
+		return 0
+	}
+	info, err := os.Stat(archiveDir)
+	if err != nil || !info.IsDir() {
+		return 0
+	}
+	res, err := Scan(archiveDir)
+	if err != nil {
+		return 0
+	}
+	return len(res.Candidates) + len(res.Archives)
+}
+
+// ListArchiveEntries scans archive_dir and correlates each archived item with its
+// corresponding shelved book in SQLite and on disk.
+func (p *Pipeline) ListArchiveEntries(ctx context.Context) ([]ArchiveEntry, error) {
+	archiveDir := strings.TrimSpace(p.cfg.Paths.ArchiveDir)
+	if archiveDir == "" {
+		return nil, nil
+	}
+	absArchiveDir, err := filepath.Abs(archiveDir)
+	if err != nil {
+		return nil, fmt.Errorf("resolving archive_dir: %w", err)
+	}
+	absArchiveDir = filepath.Clean(absArchiveDir)
+
+	info, err := os.Stat(absArchiveDir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("stat archive_dir %q: %w", absArchiveDir, err)
+	}
+	if !info.IsDir() {
+		return nil, fmt.Errorf("archive_dir %q is not a directory", absArchiveDir)
+	}
+
+	scanRes, err := Scan(absArchiveDir)
+	if err != nil {
+		return nil, fmt.Errorf("scanning archive_dir: %w", err)
+	}
+	if len(scanRes.Candidates) == 0 && len(scanRes.Archives) == 0 {
+		return nil, nil
+	}
+
+	// Load books, review flags, and convert operations once for fast O(1) in-memory matching.
+	reviewedSet, _ := p.store.ListReviewedArchiveIDs(ctx)
+	allBooks, err := p.store.ListBooks(ctx, store.BookFilter{Limit: 0})
+	if err != nil {
+		return nil, fmt.Errorf("listing books for archive matching: %w", err)
+	}
+	booksByID := make(map[string]store.Book, len(allBooks))
+	shelvedByASIN := make(map[string]store.Book)
+	shelvedByAuthorTitle := make(map[string]store.Book)
+	for _, b := range allBooks {
+		booksByID[b.ForgeID] = b
+		if b.Disposition == store.DispositionShelved {
+			if asin := strings.ToUpper(strings.TrimSpace(b.AudibleASIN)); asin != "" {
+				shelvedByASIN[asin] = b
+			}
+			if key := normalizeAuthorTitleKey(b.Author, b.Title); key != "" {
+				shelvedByAuthorTitle[key] = b
+			}
+		}
+	}
+
+	convertByAbs := make(map[string]string)
+	convertByRel := make(map[string]string)
+	if convOps, opErr := p.store.ListActiveOperationsByType(ctx, store.OperationConvert); opErr == nil {
+		for _, op := range convOps {
+			var snap ConvertSnapshot
+			if err := json.Unmarshal([]byte(op.AfterJSON), &snap); err != nil || strings.TrimSpace(snap.ArchivePath) == "" {
+				continue
+			}
+			cleanArch := filepath.Clean(snap.ArchivePath)
+			if _, exists := convertByAbs[cleanArch]; !exists {
+				convertByAbs[cleanArch] = op.ForgeID
+			}
+			if rel, relErr := filepath.Rel(absArchiveDir, cleanArch); relErr == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+				relSlash := filepath.ToSlash(rel)
+				if _, exists := convertByRel[relSlash]; !exists {
+					convertByRel[relSlash] = op.ForgeID
+				}
+			}
+		}
+	}
+
+	entries := make([]ArchiveEntry, 0, len(scanRes.Candidates)+len(scanRes.Archives))
+
+	for _, cand := range scanRes.Candidates {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		absPath := filepath.Clean(cand.Path)
+		rel, err := filepath.Rel(absArchiveDir, absPath)
+		if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			continue
+		}
+		relSlash := filepath.ToSlash(rel)
+		totalBytes, modTime := measureArchiveTarget(absPath, cand.IsFolder)
+
+		format := ""
+		if len(cand.Files) > 0 {
+			format = strings.TrimPrefix(strings.ToLower(filepath.Ext(cand.Files[0])), ".")
+		}
+
+		entry := ArchiveEntry{
+			EntryID:    ArchiveEntryID(relSlash),
+			RelPath:    relSlash,
+			AbsPath:    absPath,
+			IsFolder:   cand.IsFolder,
+			Files:      cand.Files,
+			Format:     format,
+			TrackCount: len(cand.Files),
+			TotalBytes: totalBytes,
+			ModTime:    modTime,
+			Reviewed:   reviewedSet[ArchiveEntryID(relSlash)],
+		}
+
+		matched, source := p.matchArchiveEntry(ctx, entry, booksByID, shelvedByASIN, shelvedByAuthorTitle, convertByAbs, convertByRel)
+		if matched != nil {
+			bCopy := *matched
+			entry.MatchedBook = &bCopy
+			entry.MatchSource = source
+			if livePath, ok := p.resolveLiveBookPath(ctx, bCopy.ForgeID); ok {
+				entry.ShelvedPath = livePath
+				entry.ShelvedExists = bCopy.Disposition == store.DispositionShelved
+			}
+		}
+		entries = append(entries, entry)
+	}
+
+	for _, arcPath := range scanRes.Archives {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		absPath := filepath.Clean(arcPath)
+		rel, err := filepath.Rel(absArchiveDir, absPath)
+		if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			continue
+		}
+		relSlash := filepath.ToSlash(rel)
+		totalBytes, modTime := measureArchiveTarget(absPath, false)
+		format := strings.TrimPrefix(strings.ToLower(filepath.Ext(absPath)), ".")
+		if strings.HasSuffix(strings.ToLower(absPath), ".tar.gz") {
+			format = "tar.gz"
+		}
+
+		entryID := ArchiveEntryID(relSlash)
+		entries = append(entries, ArchiveEntry{
+			EntryID:       entryID,
+			RelPath:       relSlash,
+			AbsPath:       absPath,
+			IsFolder:      false,
+			IsArchiveFile: true,
+			Files:         []string{absPath},
+			Format:        format,
+			TrackCount:    1,
+			TotalBytes:    totalBytes,
+			ModTime:       modTime,
+			Reviewed:      reviewedSet[entryID],
+		})
+	}
+
+	sort.Slice(entries, func(i, j int) bool {
+		if !entries[i].ModTime.Equal(entries[j].ModTime) {
+			return entries[i].ModTime.After(entries[j].ModTime)
+		}
+		return NaturalLess(entries[i].RelPath, entries[j].RelPath)
+	})
+
+	return entries, nil
+}
+
+// GetArchiveEntry resolves one archive_dir item by opaque EntryID.
+func (p *Pipeline) GetArchiveEntry(ctx context.Context, entryID string) (ArchiveEntry, error) {
+	entryID = strings.TrimSpace(entryID)
+	if entryID == "" {
+		return ArchiveEntry{}, store.ErrNotFound
+	}
+	entries, err := p.ListArchiveEntries(ctx)
+	if err != nil {
+		return ArchiveEntry{}, err
+	}
+	for _, e := range entries {
+		if e.EntryID == entryID {
+			return e, nil
+		}
+	}
+	return ArchiveEntry{}, fmt.Errorf("archive entry %q: %w", entryID, store.ErrNotFound)
+}
+
+// DeleteArchiveEntry permanently removes only the archived file or multi-track
+// folder inside archive_dir, pruning empty parent subdirectories up to archive_dir
+// without touching library_dir or SQLite book records.
+func (p *Pipeline) DeleteArchiveEntry(ctx context.Context, entryID string) (ArchiveEntry, error) {
+	archiveDir := strings.TrimSpace(p.cfg.Paths.ArchiveDir)
+	if archiveDir == "" {
+		return ArchiveEntry{}, fmt.Errorf("%w: archive_dir is not configured", ErrPathOutsideRoots)
+	}
+	absArchiveDir, err := filepath.Abs(archiveDir)
+	if err != nil {
+		return ArchiveEntry{}, fmt.Errorf("resolving archive_dir: %w", err)
+	}
+	absArchiveDir = filepath.Clean(absArchiveDir)
+
+	entry, err := p.GetArchiveEntry(ctx, entryID)
+	if err != nil {
+		return ArchiveEntry{}, err
+	}
+
+	if !isStrictlyWithinDir(entry.AbsPath, absArchiveDir) {
+		return ArchiveEntry{}, fmt.Errorf("%w: %q", ErrPathOutsideRoots, entry.AbsPath)
+	}
+	if err := verifyParentWithinRoot(entry.AbsPath, absArchiveDir); err != nil {
+		return ArchiveEntry{}, err
+	}
+
+	if entry.IsFolder {
+		if err := os.RemoveAll(entry.AbsPath); err != nil {
+			return ArchiveEntry{}, fmt.Errorf("deleting archived folder %q: %w", entry.AbsPath, err)
+		}
+	} else {
+		if err := os.Remove(entry.AbsPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return ArchiveEntry{}, fmt.Errorf("deleting archived file %q: %w", entry.AbsPath, err)
+		}
+	}
+	removeEmptyParents(filepath.Dir(entry.AbsPath), absArchiveDir)
+	_ = p.store.SetArchiveReviewed(ctx, entry.EntryID, entry.RelPath, false)
+
+	if p.logger != nil {
+		p.logger.Info("deleted archived original",
+			"entry_id", entry.EntryID,
+			"rel_path", entry.RelPath,
+			"size_bytes", entry.TotalBytes,
+		)
+	}
+	return entry, nil
+}
+
+// ToggleArchiveEntryReviewed toggles (or explicitly sets) the reviewed flag on one
+// archive_dir entry in SQLite so it can be included in batch deletion.
+func (p *Pipeline) ToggleArchiveEntryReviewed(ctx context.Context, entryID string, explicit *bool) (ArchiveEntry, error) {
+	entry, err := p.GetArchiveEntry(ctx, entryID)
+	if err != nil {
+		return ArchiveEntry{}, err
+	}
+	next := !entry.Reviewed
+	if explicit != nil {
+		next = *explicit
+	}
+	if err := p.store.SetArchiveReviewed(ctx, entry.EntryID, entry.RelPath, next); err != nil {
+		return ArchiveEntry{}, err
+	}
+	entry.Reviewed = next
+	return entry, nil
+}
+
+// DeleteReviewedArchiveEntries permanently deletes every item in archive_dir
+// currently marked reviewed, pruning empty parent subdirectories inside archive_dir
+// and leaving unreviewed archive items and library_dir untouched.
+func (p *Pipeline) DeleteReviewedArchiveEntries(ctx context.Context) (deletedCount int, freedBytes int64, err error) {
+	archiveDir := strings.TrimSpace(p.cfg.Paths.ArchiveDir)
+	if archiveDir == "" {
+		return 0, 0, fmt.Errorf("%w: archive_dir is not configured", ErrPathOutsideRoots)
+	}
+	absArchiveDir, err := filepath.Abs(archiveDir)
+	if err != nil {
+		return 0, 0, fmt.Errorf("resolving archive_dir: %w", err)
+	}
+	absArchiveDir = filepath.Clean(absArchiveDir)
+
+	entries, err := p.ListArchiveEntries(ctx)
+	if err != nil {
+		return 0, 0, err
+	}
+	presentIDs := make(map[string]struct{}, len(entries))
+	for _, entry := range entries {
+		presentIDs[entry.EntryID] = struct{}{}
+		if !entry.Reviewed {
+			continue
+		}
+		if !isStrictlyWithinDir(entry.AbsPath, absArchiveDir) {
+			return deletedCount, freedBytes, fmt.Errorf("%w: %q", ErrPathOutsideRoots, entry.AbsPath)
+		}
+		if err := verifyParentWithinRoot(entry.AbsPath, absArchiveDir); err != nil {
+			return deletedCount, freedBytes, err
+		}
+		if entry.IsFolder {
+			if err := os.RemoveAll(entry.AbsPath); err != nil {
+				return deletedCount, freedBytes, fmt.Errorf("deleting archived folder %q: %w", entry.AbsPath, err)
+			}
+		} else {
+			if err := os.Remove(entry.AbsPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return deletedCount, freedBytes, fmt.Errorf("deleting archived file %q: %w", entry.AbsPath, err)
+			}
+		}
+		removeEmptyParents(filepath.Dir(entry.AbsPath), absArchiveDir)
+		_ = p.store.SetArchiveReviewed(ctx, entry.EntryID, entry.RelPath, false)
+		deletedCount++
+		freedBytes += entry.TotalBytes
+	}
+
+	// Prune any orphaned archive_reviews rows for files removed outside ForgeGo.
+	if reviewedIDs, rErr := p.store.ListReviewedArchiveIDs(ctx); rErr == nil {
+		for id := range reviewedIDs {
+			if _, ok := presentIDs[id]; !ok {
+				_ = p.store.SetArchiveReviewed(ctx, id, "", false)
+			}
+		}
+	}
+
+	if p.logger != nil && deletedCount > 0 {
+		p.logger.Info("deleted reviewed archived originals",
+			"deleted_count", deletedCount,
+			"freed_bytes", freedBytes,
+		)
+	}
+	return deletedCount, freedBytes, nil
+}
+
+func (p *Pipeline) matchArchiveEntry(
+	ctx context.Context,
+	entry ArchiveEntry,
+	booksByID map[string]store.Book,
+	shelvedByASIN map[string]store.Book,
+	shelvedByAuthorTitle map[string]store.Book,
+	convertByAbs map[string]string,
+	convertByRel map[string]string,
+) (*store.Book, string) {
+	// 1. Exact convert operation archive_path match (fast, zero disk reads).
+	if fid, ok := convertByAbs[entry.AbsPath]; ok {
+		if b, found := booksByID[fid]; found {
+			return &b, "convert_op"
+		}
+	}
+	if fid, ok := convertByRel[entry.RelPath]; ok {
+		if b, found := booksByID[fid]; found {
+			return &b, "convert_op"
+		}
+	}
+
+	if entry.IsArchiveFile || len(entry.Files) == 0 {
+		return nil, ""
+	}
+
+	// 2. Sidecar or embedded FORGE_ID tag.
+	if entry.IsFolder {
+		if fid, err := identity.ReadSidecar(entry.AbsPath); err == nil && identity.IsValidForgeID(fid) {
+			if b, found := booksByID[fid]; found {
+				return &b, "forge_id"
+			}
+		}
+	}
+	if fid, err := identity.ReadForgeID(ctx, entry.Files[0]); err == nil && identity.IsValidForgeID(fid) {
+		if b, found := booksByID[fid]; found {
+			return &b, "forge_id"
+		}
+	}
+
+	// 3. Partial SHA-256 source artifact hash match.
+	if hash, _, err := identity.PartialFileHash(entry.Files[0]); err == nil && hash != "" {
+		if fid, err := p.store.FindBookIDByArtifactHash(ctx, hash); err == nil {
+			if b, found := booksByID[fid]; found {
+				return &b, "artifact_hash"
+			}
+		}
+	}
+
+	// 4. Embedded metadata match (ASIN or Author+Title) against shelved library books.
+	if meta, err := media.ReadTags(ctx, entry.Files[0]); err == nil {
+		if asin := strings.ToUpper(strings.TrimSpace(meta.AudibleASIN)); asin != "" {
+			if b, found := shelvedByASIN[asin]; found {
+				return &b, "metadata"
+			}
+		}
+		if key := normalizeAuthorTitleKey(meta.EffectiveAuthor(), meta.EffectiveTitle()); key != "" {
+			if b, found := shelvedByAuthorTitle[key]; found {
+				return &b, "metadata"
+			}
+		}
+	}
+
+	return nil, ""
+}
+
+func normalizeAuthorTitleKey(author, title string) string {
+	a := strings.ToLower(strings.TrimSpace(author))
+	t := strings.ToLower(strings.TrimSpace(title))
+	if a == "" || t == "" {
+		return ""
+	}
+	return a + "\x00" + t
+}
+
+func measureArchiveTarget(path string, isFolder bool) (int64, time.Time) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return 0, time.Time{}
+	}
+	if !isFolder {
+		return info.Size(), info.ModTime().UTC()
+	}
+	var sum int64
+	latest := info.ModTime().UTC()
+	_ = filepath.WalkDir(path, func(_ string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil || d.IsDir() {
+			return nil
+		}
+		if fi, fiErr := d.Info(); fiErr == nil && fi.Mode().IsRegular() {
+			sum += fi.Size()
+			if mt := fi.ModTime().UTC(); mt.After(latest) {
+				latest = mt
+			}
+		}
+		return nil
+	})
+	return sum, latest
+}
