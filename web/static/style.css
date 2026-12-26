@@ -543,7 +543,17 @@ button.badge-btn:hover {
 .notice-warn { border-color: var(--yellow); color: var(--yellow); }
 
 .col-ready { width: 46px; text-align: center; }
-.col-actions-wide { width: 178px; text-align: right; white-space: nowrap; }
+.col-actions-wide { width: 206px; text-align: right; white-space: nowrap; }
+
+.btn-play {
+  padding: 1px 5px;
+  color: var(--green);
+}
+
+.btn-play:hover {
+  color: var(--fg0);
+  border-color: var(--green);
+}
 
 table.dense thead th.sortable {
   cursor: pointer;
@@ -854,6 +864,19 @@ table.dense thead th.sortable.is-sorted {
 
 .muted { color: var(--fg4); }
 .empty-state { padding: 24px 16px; color: var(--fg4); text-align: center; }
+
+#mini-player {
+  position: fixed;
+  bottom: 16px;
+  right: 16px;
+  z-index: 1000;
+  width: 360px;
+  max-width: calc(100vw - 32px);
+}
+
+#mini-player:empty {
+  display: none;
+}
 
 #toast-area {
   position: fixed;

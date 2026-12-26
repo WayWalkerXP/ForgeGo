@@ -45,6 +45,10 @@
   <td class="col-dur">{{.DurationDisplay}}</td>
   <td class="col-asin">{{.AudibleASIN}}</td>
   <td class="col-actions-wide">
+    <button class="btn btn-xs btn-play"
+            type="button"
+            title="Sample audio"
+            onclick="openPlayer('{{.ForgeID}}')">▶</button>
     <button class="btn btn-xs"
             type="button"
             onclick="forgeRememberSelection('{{.ForgeID}}')"

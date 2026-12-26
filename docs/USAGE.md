@@ -78,7 +78,8 @@ The Web UI is served at `http://<host>:<port>/` with a **Gruvbox Dark** default 
 
 ### Views & Keyboard Shortcuts
 1. **Library (`/`):**
-   - Information-dense `26px` monospace table (`FORGE_ID` prefix, status badge, author, title, series, format, duration, ASIN, and per-book **AI Clean** trigger).
+   - Information-dense `26px` monospace table (`FORGE_ID` prefix, status badge, author, title, series, format, duration, ASIN, and per-book **▶** sampling player, **Edit**, **Audible**, and **AI** actions).
+   - **Audiobook Sampling Player (`▶`):** Streams audio over HTTP Range requests (`GET /api/audio/{id}`) with `-15s` / `+15s` skip and `1x` / `1.5x` / `2x` speed controls. Opens in a floating Document Picture-in-Picture window when supported, or falls back to a persistent bottom-right mini-player that stays active across table updates and metadata edits.
    - Instant filter/search via HTMX without page reloads.
    - Shortcuts: `/` focuses search; `j` / `k` moves row selection.
 2. **Review Inbox (`/review`):**

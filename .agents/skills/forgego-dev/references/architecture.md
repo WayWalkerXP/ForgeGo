@@ -53,7 +53,7 @@ Current schema version: **v5**.
   - `GET /` (Incoming), `GET /library`, `GET /review`, `GET /jobs`, `GET /settings`
 - **REST API**:
   - `GET /api/health`, `GET /api/events` (SSE)
-  - `GET /api/books`, `GET /api/books/{id}`, `GET /api/books/{id}/cover`
+  - `GET /api/books`, `GET /api/books/{id}`, `GET /api/books/{id}/cover`, `GET /api/audio/{id}`
   - `PUT /api/books/{id}/metadata`, `POST /api/books/{id}/ready`
   - `POST /api/books/{id}/audible/search`, `POST /api/books/{id}/duplicate/resolve`
   - `POST /api/books/{id}/clean`, `DELETE /api/books/{id}`
@@ -63,7 +63,7 @@ Current schema version: **v5**.
   - `GET /api/operations`, `POST /api/operations/{id}/revert`
   - `GET/PUT /api/settings`, `POST /api/settings/models`, `GET/POST /api/prompts`
 - **HTMX fragments**:
-  - `/ui/incoming/table`, `/ui/books/table`
+  - `/ui/incoming/table`, `/ui/books/table`, `/ui/player/{id}`
   - `/ui/books/{id}/{modal,metadata,ready,audible/search,audible/compare,duplicate,duplicate/resolve,clean,delete}`
   - `/ui/proposals/{list,{id},{id}/approve,{id}/reject,{id}/revert}`
   - `/ui/jobs/{table,{id}/cancel}`, `/ui/operations/{table,{id}/revert}`
