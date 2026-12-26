@@ -36,8 +36,8 @@
   <td class="col-author" title="{{.Author}}">
     {{if .Author}}{{.Author}}{{else}}<span class="muted"><em>(missing author)</em></span>{{end}}
   </td>
-  <td class="col-title" title="{{if .Title}}{{.Title}}{{else}}{{.FilenameHint}}{{end}}">
-    {{if .Title}}{{.Title}}{{else}}<span class="muted"><em>{{.FilenameHint}}</em></span>{{end}}
+  <td class="col-title" title="{{if .Title}}{{.Title}}{{else}}{{.FilenameHint}}{{end}}{{if .ShelfSuffix}} {{.ShelfSuffix}}{{end}}">
+    {{if .Title}}{{.Title}}{{else}}<span class="muted"><em>{{.FilenameHint}}</em></span>{{end}}{{if .ShelfSuffix}}<span class="muted" style="font-size:11px;margin-left:4px;" title="Shelf folder disambiguator">{{.ShelfSuffix}}</span>{{end}}
   </td>
   <td class="col-series" title="{{.SeriesDisplay}}">{{.SeriesDisplay}}</td>
   <td class="col-fmt">{{.Format}}</td>

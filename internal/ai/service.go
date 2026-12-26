@@ -331,6 +331,12 @@ func (s *Service) CleanBook(ctx context.Context, input CleanBookInput) (CleanBoo
 			}
 			book.IncludeInRun = false
 		}
+		if book.Disposition == store.DispositionIncoming || book.Disposition == store.DispositionPendingReview {
+			if dupID, _, collided := s.pipeline.DetectIncomingCollision(ctx, book); collided {
+				book.DuplicateOf = dupID
+				book.IncludeInRun = false
+			}
+		}
 		if _, updErr := s.store.UpdateBook(ctx, book); updErr != nil {
 			s.logger.Warn("failed updating book match metadata after AI clean", "forge_id", input.ForgeID, "err", updErr)
 		}

@@ -72,8 +72,8 @@ func TestOpen_InMemoryAndValidation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SchemaVersion: %v", err)
 	}
-	if ver != 7 {
-		t.Fatalf("SchemaVersion = %d, want 7", ver)
+	if ver != 8 {
+		t.Fatalf("SchemaVersion = %d, want 8", ver)
 	}
 }
 

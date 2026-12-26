@@ -893,11 +893,45 @@ table.dense thead th.sortable.is-sorted {
   margin-bottom: 6px;
 }
 
+.dup-options-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.dup-option-card {
+  border: 1px solid var(--border);
+  background: var(--bg1);
+  border-radius: 2px;
+  padding: 8px 10px;
+  font-size: 11px;
+}
+
+.chip-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 6px;
+}
+
+.btn-chip {
+  background: var(--bg0);
+  border-color: var(--bg3);
+  color: var(--fg2);
+}
+
+.btn-chip:hover {
+  border-color: var(--orange);
+  color: var(--fg0);
+}
+
 @media (max-width: 780px) {
   .editor-grid,
   .field-grid-2,
   .audible-search-grid,
-  .compare-covers {
+  .compare-covers,
+  .dup-options-grid {
     grid-template-columns: 1fr;
   }
 }

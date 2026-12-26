@@ -45,6 +45,16 @@
         </div>
       {{end}}
 
+      {{if and (not .IsLibrary) .Book.DuplicateOf}}
+        <div class="notice notice-warn" style="margin-bottom: 10px; display:flex; align-items:center; justify-content:space-between; gap:10px;">
+          <span><strong>⚠ Duplicate detected:</strong> This book matches an existing Library copy and cannot run until resolved or disambiguated.</span>
+          <button type="button" class="btn btn-xs"
+                  hx-get="/ui/books/{{.Book.ForgeID}}/duplicate"
+                  hx-target="#modal-root"
+                  hx-swap="innerHTML">Compare Duplicate…</button>
+        </div>
+      {{end}}
+
       {{if eq .Mode "audible"}}
         <div class="audible-search-panel">
           <form hx-post="/ui/books/{{.Book.ForgeID}}/audible/search"
@@ -101,6 +111,9 @@
               hx-swap="innerHTML">
           <input type="hidden" name="tab" value="{{.Tab}}">
           <input type="hidden" name="cover_url" value="{{.Book.CoverURL}}">
+          {{if not .IsLibrary}}
+            <input type="hidden" name="has_upgrade_opts" value="true">
+          {{end}}
           <div class="editor-grid">
             <div class="editor-left">
               <div class="cover-stack">
@@ -167,7 +180,19 @@
                   <label>Language</label>
                   <input type="text" name="language" value="{{.Book.Language}}">
                 </div>
+                {{if not .IsLibrary}}
+                <div class="field">
+                  <label>Folder Disambiguator <span class="muted">(optional)</span></label>
+                  <input type="text" name="shelf_suffix" value="{{.Book.ShelfSuffix}}" placeholder="e.g. (Ray Porter), (GraphicAudio)">
+                </div>
+                {{end}}
               </div>
+              {{if not .IsLibrary}}
+              <label style="display:flex;align-items:center;gap:6px;margin-top:8px;font-size:11px;cursor:pointer;color:var(--fg0);">
+                <input type="checkbox" name="preserve_bitrate" value="true" {{if .Book.PreserveBitrate}}checked{{end}}>
+                <span>Keep source bitrate &amp; channels (skip {{.MaxBitrateKbps}}k downcode)</span>
+              </label>
+              {{end}}
               <div class="field" style="margin-top:8px;">
                 <label>Description / Comment</label>
                 <textarea name="comment" rows="6" class="comment-textarea">{{.Book.Comment}}</textarea>

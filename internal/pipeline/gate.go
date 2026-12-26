@@ -37,19 +37,20 @@ func HasValidCoreMetadata(author, title string) bool {
 // IsBookReadyForRun reports whether an incoming book is eligible to be encoded,
 // tagged, and moved into the ABS library on the next pipeline run.
 //
-// Hard gate: a book is NEVER eligible if Author or Title is missing/placeholder,
-// even when confidence is high or the user toggled include_in_run.
-// Otherwise it is ready when either the user explicitly marked include_in_run,
-// or it meets confidenceThreshold with no unresolved runtime mismatch warning.
+// Hard gate: a book is NEVER eligible if Author or Title is missing/placeholder
+// or if it has an unresolved DuplicateOf link, even when confidence is high or
+// include_in_run is toggled. Otherwise it is ready when either the user explicitly
+// marked include_in_run, or it meets confidenceThreshold with no unresolved
+// runtime mismatch warning.
 func IsBookReadyForRun(b store.Book, confidenceThreshold float64) bool {
 	if !HasValidCoreMetadata(b.Author, b.Title) {
 		return false
 	}
-	if b.IncludeInRun {
-		return true
-	}
 	if strings.TrimSpace(b.DuplicateOf) != "" {
 		return false
+	}
+	if b.IncludeInRun {
+		return true
 	}
 	if strings.TrimSpace(b.RuntimeWarning) != "" {
 		return false
