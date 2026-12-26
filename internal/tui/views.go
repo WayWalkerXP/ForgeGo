@@ -157,7 +157,7 @@ func (m Model) renderReviewView() string {
 				}
 			}
 		}
-		rightLines = append(rightLines, "", mutedStyle.Render("Keys: j/k navigate · a approve · x reject · u revert applied"))
+		rightLines = append(rightLines, "", mutedStyle.Render("Keys: j/k navigate · a approve · x reject · u revert · d ack · D clear resolved"))
 	} else {
 		rightLines = append(rightLines, mutedStyle.Render("Select a proposal to inspect."))
 	}

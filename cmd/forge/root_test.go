@@ -63,7 +63,7 @@ paths:
 		{
 			name:       "cli status initializes db in WAL mode (local)",
 			args:       []string{"cli", "status", "--local", "--config", cfgPath},
-			wantSubstr: "journal_mode=wal, schema=v5",
+			wantSubstr: "journal_mode=wal, schema=v6",
 		},
 		{
 			name:       "cli scan empty incoming dir (local)",

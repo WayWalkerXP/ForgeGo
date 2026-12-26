@@ -114,10 +114,11 @@ func (s *Server) handleCleanBookAPI(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleListProposalsAPI(w http.ResponseWriter, r *http.Request) {
 	status := store.ProposalStatus(strings.TrimSpace(r.URL.Query().Get("status")))
 	proposals, err := s.store.ListProposals(r.Context(), store.ProposalFilter{
-		ForgeID: strings.TrimSpace(r.URL.Query().Get("forge_id")),
-		Status:  status,
-		Limit:   parseIntQuery(r, "limit", 100),
-		Offset:  parseIntQuery(r, "offset", 0),
+		ForgeID:            strings.TrimSpace(r.URL.Query().Get("forge_id")),
+		Status:             status,
+		UnacknowledgedOnly: r.URL.Query().Get("unacknowledged") == "true",
+		Limit:              parseIntQuery(r, "limit", 100),
+		Offset:             parseIntQuery(r, "offset", 0),
 	})
 	if err != nil {
 		if errors.Is(err, store.ErrInvalidInput) {
@@ -200,6 +201,33 @@ func (s *Server) handleRejectProposalAPI(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"status": store.ProposalRejected})
+}
+
+func (s *Server) handleAcknowledgeProposalAPI(w http.ResponseWriter, r *http.Request) {
+	id, err := parsePathID(r, "id")
+	if err != nil {
+		writeAPIError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	prop, err := s.acknowledgeProposal(r.Context(), id)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeAPIError(w, http.StatusNotFound, "proposal not found")
+			return
+		}
+		writeAPIError(w, http.StatusInternalServerError, "failed to acknowledge proposal")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"proposal": prop})
+}
+
+func (s *Server) handleAcknowledgeResolvedProposalsAPI(w http.ResponseWriter, r *http.Request) {
+	count, err := s.acknowledgeResolvedProposals(r.Context())
+	if err != nil {
+		writeAPIError(w, http.StatusInternalServerError, "failed to clear resolved proposals")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"acknowledged": count})
 }
 
 func (s *Server) handleListJobsAPI(w http.ResponseWriter, r *http.Request) {
@@ -442,4 +470,31 @@ func (s *Server) revertOperationAndPublish(ctx context.Context, opID int64) (sto
 	})
 	s.bus.Publish(jobs.Event{Type: jobs.EventBookUpdated, ForgeID: revertOp.ForgeID})
 	return revertOp, nil
+}
+
+func (s *Server) acknowledgeProposal(ctx context.Context, proposalID int64) (store.AIProposal, error) {
+	prop, err := s.store.AcknowledgeProposal(ctx, proposalID)
+	if err != nil {
+		return store.AIProposal{}, err
+	}
+	s.bus.Publish(jobs.Event{
+		Type:    jobs.EventProposalResolved,
+		ForgeID: prop.ForgeID,
+		Payload: map[string]any{"proposal_id": proposalID, "status": prop.Status, "acknowledged": true},
+	})
+	return prop, nil
+}
+
+func (s *Server) acknowledgeResolvedProposals(ctx context.Context) (int64, error) {
+	n, err := s.store.AcknowledgeResolvedProposals(ctx)
+	if err != nil {
+		return 0, err
+	}
+	if n > 0 {
+		s.bus.Publish(jobs.Event{
+			Type:    jobs.EventProposalResolved,
+			Payload: map[string]any{"acknowledged_count": n},
+		})
+	}
+	return n, nil
 }

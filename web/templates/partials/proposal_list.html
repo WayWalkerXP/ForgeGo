@@ -3,22 +3,31 @@
 <div class="empty-state">No proposals in inbox.</div>
 {{else}}
 {{range .}}
-<div class="inbox-item {{if .Active}}active{{end}}"
-     hx-get="/ui/proposals/{{.ID}}"
-     hx-target="#proposal-detail"
-     hx-swap="innerHTML"
-     onclick="document.querySelectorAll('.inbox-item').forEach(e=>e.classList.remove('active'));this.classList.add('active');">
-  <div class="inbox-item-top">
-    <strong style="color: var(--fg0); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">{{.BookTitle}}</strong>
-    <span class="{{.ConfidenceClass}}">{{printf "%.0f%%" .ConfidencePct}}</span>
+<div class="inbox-item {{if .Active}}active{{end}}">
+  <div class="inbox-item-main"
+       hx-get="/ui/proposals/{{.ID}}"
+       hx-target="#proposal-detail"
+       hx-swap="innerHTML"
+       onclick="document.querySelectorAll('.inbox-item').forEach(e=>e.classList.remove('active'));this.closest('.inbox-item').classList.add('active');">
+    <div class="inbox-item-top">
+      <strong style="color: var(--fg0); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">{{.BookTitle}}</strong>
+      <span class="{{.ConfidenceClass}}">{{printf "%.0f%%" .ConfidencePct}}</span>
+    </div>
+    <div class="inbox-item-top muted" style="font-size: 11px;">
+      <span><span class="badge badge-{{.Status}}">{{.Status}}</span> {{.Provider}}/{{.Model}}</span>
+      <span>#{{.ID}}</span>
+    </div>
+    <div class="muted" style="font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">
+      {{.DiffSummary}}
+    </div>
   </div>
-  <div class="inbox-item-top muted" style="font-size: 11px;">
-    <span><span class="badge badge-{{.Status}}">{{.Status}}</span> {{.Provider}}/{{.Model}}</span>
-    <span>#{{.ID}}</span>
-  </div>
-  <div class="muted" style="font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">
-    {{.DiffSummary}}
-  </div>
+  <button type="button"
+          class="inbox-dismiss"
+          title="{{if eq .Status "pending"}}Reject &amp; clear from inbox{{else}}Acknowledge &amp; clear from inbox{{end}}"
+          hx-post="/ui/proposals/{{.ID}}/acknowledge"
+          hx-include="#active-proposal-id"
+          hx-target="#proposal-detail"
+          hx-swap="innerHTML">✕</button>
 </div>
 {{end}}
 {{end}}

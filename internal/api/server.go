@@ -144,6 +144,7 @@ func (s *Server) registerRoutes() error {
 		return fmt.Errorf("mounting embedded static assets: %w", err)
 	}
 	s.mux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServer(http.FS(staticSub))))
+	s.mux.HandleFunc("GET /favicon.ico", s.handleFavicon)
 
 	// JSON REST API
 	s.mux.HandleFunc("GET /api/health", s.handleHealth)
@@ -161,6 +162,8 @@ func (s *Server) registerRoutes() error {
 	s.mux.HandleFunc("GET /api/proposals/{id}", s.handleGetProposalAPI)
 	s.mux.HandleFunc("POST /api/proposals/{id}/approve", s.handleApproveProposalAPI)
 	s.mux.HandleFunc("POST /api/proposals/{id}/reject", s.handleRejectProposalAPI)
+	s.mux.HandleFunc("POST /api/proposals/{id}/acknowledge", s.handleAcknowledgeProposalAPI)
+	s.mux.HandleFunc("POST /api/proposals/acknowledge-resolved", s.handleAcknowledgeResolvedProposalsAPI)
 	s.mux.HandleFunc("GET /api/jobs", s.handleListJobsAPI)
 	s.mux.HandleFunc("POST /api/jobs/{id}/cancel", s.handleCancelJobAPI)
 	s.mux.HandleFunc("POST /api/pipeline/scan", s.handlePipelineScanAPI)
@@ -183,6 +186,7 @@ func (s *Server) registerRoutes() error {
 	s.mux.HandleFunc("GET /settings", s.handleSettingsPage)
 
 	// HTMX fragment routes
+	s.mux.HandleFunc("GET /ui/nav/counts", s.handleNavCountsUI)
 	s.mux.HandleFunc("GET /ui/incoming/table", s.handleIncomingTableUI)
 	s.mux.HandleFunc("GET /ui/books/table", s.handleBooksTableUI)
 	s.mux.HandleFunc("GET /ui/player/{id}", s.handlePlayerUI)
@@ -202,6 +206,8 @@ func (s *Server) registerRoutes() error {
 	s.mux.HandleFunc("POST /ui/proposals/{id}/approve", s.handleApproveProposalUI)
 	s.mux.HandleFunc("POST /ui/proposals/{id}/reject", s.handleRejectProposalUI)
 	s.mux.HandleFunc("POST /ui/proposals/{id}/revert", s.handleRevertProposalUI)
+	s.mux.HandleFunc("POST /ui/proposals/{id}/acknowledge", s.handleAcknowledgeProposalUI)
+	s.mux.HandleFunc("POST /ui/proposals/acknowledge-resolved", s.handleAcknowledgeResolvedProposalsUI)
 	s.mux.HandleFunc("GET /ui/jobs/table", s.handleJobsTableUI)
 	s.mux.HandleFunc("POST /ui/jobs/{id}/cancel", s.handleCancelJobUI)
 	s.mux.HandleFunc("GET /ui/operations/table", s.handleOperationsTableUI)
@@ -243,7 +249,7 @@ func (s *Server) withMiddleware(next http.Handler) http.Handler {
 		sw := &statusWriter{ResponseWriter: w, status: http.StatusOK}
 		next.ServeHTTP(sw, r)
 
-		if !strings.HasPrefix(r.URL.Path, "/static/") && r.URL.Path != "/api/events" {
+		if !strings.HasPrefix(r.URL.Path, "/static/") && r.URL.Path != "/favicon.ico" && r.URL.Path != "/api/events" {
 			s.logger.Info("http request",
 				"method", r.Method,
 				"path", r.URL.Path,
@@ -262,6 +268,18 @@ func writeJSON(w http.ResponseWriter, status int, payload any) {
 
 func writeAPIError(w http.ResponseWriter, status int, msg string) {
 	writeJSON(w, status, map[string]string{"error": msg})
+}
+
+func (s *Server) handleFavicon(w http.ResponseWriter, r *http.Request) {
+	data, err := fs.ReadFile(web.Assets, "static/favicon.ico")
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Content-Type", "image/x-icon")
+	w.Header().Set("Cache-Control", "public, max-age=86400")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(data)
 }
 
 func parseIntQuery(r *http.Request, key string, def int) int {

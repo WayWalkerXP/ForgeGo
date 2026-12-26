@@ -1,4 +1,5 @@
 {{define "proposal_detail"}}
+<input type="hidden" id="active-proposal-id" name="active_id" value="{{.ID}}">
 <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; gap: 10px;">
   <div>
     <h2 style="font-size: 14px; color: var(--fg0);">{{.BookTitle}}</h2>
@@ -75,6 +76,15 @@
                 hx-post="/ui/proposals/{{.ID}}/revert?op_id={{.OperationID}}"
                 hx-target="#proposal-detail"
                 hx-swap="innerHTML">Revert Applied Change (u)</button>
+      {{end}}
+      {{if ne .Status "pending"}}
+        <button id="btn-acknowledge-proposal"
+                type="button"
+                class="btn"
+                hx-post="/ui/proposals/{{.ID}}/acknowledge"
+                hx-include="#active-proposal-id"
+                hx-target="#proposal-detail"
+                hx-swap="innerHTML">Acknowledge &amp; Clear (d)</button>
       {{end}}
     </div>
     <span class="muted">All applied changes log before/after snapshots for rollback.</span>

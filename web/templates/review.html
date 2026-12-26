@@ -1,14 +1,31 @@
+{{define "review_toolbar_actions"}}
+<button id="btn-clear-resolved-proposals"
+        type="button"
+        class="btn"
+        {{if eq . 0}}disabled title="No resolved proposals in inbox"{{else}}title="Acknowledge and clear all auto-applied, approved, rejected, and reverted proposals from the inbox"{{end}}
+        hx-post="/ui/proposals/acknowledge-resolved"
+        hx-include="#active-proposal-id"
+        hx-target="#proposal-detail"
+        hx-swap="innerHTML">
+  Clear Resolved{{if gt . 0}} ({{.}}){{end}}
+</button>
+{{end}}
+
 {{define "review_view"}}
 <div class="toolbar">
   <div class="toolbar-group">
     <strong style="color: var(--orange);">AI Proposal Review Inbox</strong>
     <span class="muted">Pending &amp; auto-applied metadata proposals</span>
   </div>
-  <div class="toolbar-group muted">
-    <span><span class="kbd">j</span>/<span class="kbd">k</span> navigate</span>
-    <span><span class="kbd">a</span> approve</span>
-    <span><span class="kbd">r</span> reject</span>
-    <span><span class="kbd">u</span> revert</span>
+  <div class="toolbar-group">
+    <div id="review-toolbar-actions" class="toolbar-group">
+      {{template "review_toolbar_actions" .ResolvedProposals}}
+    </div>
+    <span class="muted"><span class="kbd">j</span>/<span class="kbd">k</span> navigate</span>
+    <span class="muted"><span class="kbd">a</span> approve</span>
+    <span class="muted"><span class="kbd">r</span> reject</span>
+    <span class="muted"><span class="kbd">u</span> revert</span>
+    <span class="muted"><span class="kbd">d</span> acknowledge</span>
   </div>
 </div>
 
@@ -16,6 +33,7 @@
   <aside class="pane-left"
          id="proposal-list"
          hx-get="/ui/proposals/list"
+         hx-include="#active-proposal-id"
          hx-trigger="sse:proposal.created, sse:proposal.resolved">
     {{template "proposal_list" .Proposals}}
   </aside>
@@ -24,6 +42,7 @@
     {{if .SelectedProposal}}
       {{template "proposal_detail" .SelectedProposal}}
     {{else}}
+      <input type="hidden" id="active-proposal-id" name="active_id" value="">
       <div class="empty-state">Select a proposal on the left to inspect its diff and approve, edit, reject, or revert.</div>
     {{end}}
   </section>
