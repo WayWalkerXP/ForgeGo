@@ -1,3 +1,13 @@
+{{define "archive_review_toggle"}}
+<button id="arch-rev-{{.EntryID}}"
+        class="btn-ready {{if .Reviewed}}is-on{{end}}"
+        type="button"
+        title="{{if .Reviewed}}Reviewed (included in Delete Reviewed — click to unmark){{else}}Mark as reviewed for deletion{{end}}"
+        hx-post="/ui/archive/{{.EntryID}}/reviewed"
+        hx-target="this"
+        hx-swap="outerHTML">{{if .Reviewed}}✓{{else}}○{{end}}</button>
+{{end}}
+
 {{define "archive_rows"}}
 {{if not .}}
 <tr>
@@ -7,12 +17,7 @@
 {{range .}}
 <tr data-row="arch-{{.EntryID}}">
   <td class="col-arch-reviewed">
-    <button class="btn-ready {{if .Reviewed}}is-on{{end}}"
-            type="button"
-            title="{{if .Reviewed}}Reviewed (included in Delete Reviewed — click to unmark){{else}}Mark as reviewed for deletion{{end}}"
-            hx-post="/ui/archive/{{.EntryID}}/reviewed"
-            hx-target="#modal-root"
-            hx-swap="innerHTML">{{if .Reviewed}}✓{{else}}○{{end}}</button>
+    {{template "archive_review_toggle" .}}
   </td>
   <td class="col-arch-path" title="{{.RelPath}}">{{.RelPath}}</td>
   <td class="col-arch-fmt muted">{{.ArchiveSummary}}</td>

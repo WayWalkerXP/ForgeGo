@@ -306,17 +306,25 @@ func TestArchiveTab_ReviewedToggleAndDeleteReviewed(t *testing.T) {
 		t.Errorf("expected Reviewed column to be leftmost before Archived Source (rev=%d arch=%d)", revHeaderPos, archHeaderPos)
 	}
 
-	// Toggle Book A reviewed via HTMX UI endpoint.
+	// Toggle Book A reviewed via HTMX UI endpoint: swaps button in place + OOB toolbar button without triggering full-table reload.
 	togRec := httptest.NewRecorder()
 	srv.ServeHTTP(togRec, httptest.NewRequest(http.MethodPost, "/ui/archive/"+idA+"/reviewed", nil))
 	if togRec.Code != http.StatusOK {
 		t.Fatalf("POST /ui/archive/{id}/reviewed status = %d, want 200", togRec.Code)
 	}
-	if !strings.Contains(togRec.Body.String(), `Delete Reviewed (1 ·`) {
-		t.Errorf("expected OOB Delete Reviewed button with count 1, got:\n%s", togRec.Body.String())
+	togHTML := togRec.Body.String()
+	for _, want := range []string{
+		`id="arch-rev-` + idA + `"`,
+		`class="btn-ready is-on"`,
+		`>✓</button>`,
+		`Delete Reviewed (1 ·`,
+	} {
+		if !strings.Contains(togHTML, want) {
+			t.Errorf("expected toggle response to contain %q, got:\n%s", want, togHTML)
+		}
 	}
-	if !strings.Contains(togRec.Header().Get("HX-Trigger"), `"forgeArchiveUpdated"`) {
-		t.Errorf("expected forgeArchiveUpdated HX-Trigger, got %q", togRec.Header().Get("HX-Trigger"))
+	if trig := togRec.Header().Get("HX-Trigger"); strings.Contains(trig, "forgeArchiveUpdated") {
+		t.Errorf("toggle reviewed should swap in-place without triggering a full-table forgeArchiveUpdated reload, got HX-Trigger=%q", trig)
 	}
 
 	// Table endpoint reflects Book A checked (is-on) and Book B unchecked.

@@ -246,11 +246,23 @@ input:focus, select:focus, textarea:focus {
   font-weight: 600;
 }
 
-.btn-danger {
+.btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.btn-danger,
+.btn-danger:disabled {
   background: var(--red-dim);
-  color: var(--fg0);
+  color: #ffffff;
   border-color: var(--red);
   font-weight: 600;
+}
+
+.btn-danger:hover:not(:disabled) {
+  background: var(--red);
+  color: #ffffff;
+  border-color: var(--red);
 }
 
 .btn-xs {

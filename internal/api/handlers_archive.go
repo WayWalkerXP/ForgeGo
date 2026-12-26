@@ -266,18 +266,77 @@ func (s *Server) handleToggleArchiveReviewedUI(w http.ResponseWriter, r *http.Re
 		return
 	}
 
-	if trig, err := json.Marshal(map[string]any{
-		"forgeArchiveUpdated": map[string]any{"entryId": updated.EntryID, "reviewed": updated.Reviewed},
-	}); err == nil {
-		w.Header().Set("HX-Trigger", string(trig))
+	reviewedVM := s.fastArchiveReviewedActionVM(r.Context())
+	toggleVM := archiveRowVM{
+		EntryID:  updated.EntryID,
+		Reviewed: updated.Reviewed,
 	}
 
-	_, _, _, reviewedVM := s.queryArchiveRows(r.Context(), "", "", "", "")
 	var out bytes.Buffer
+	if r.URL.Query().Get("from") == "modal" {
+		btnClass := "btn"
+		btnLabel := "○ Mark Reviewed"
+		if updated.Reviewed {
+			btnClass = "btn btn-ok"
+			btnLabel = "✓ Reviewed (Unmark)"
+		}
+		fmt.Fprintf(&out,
+			`<button type="button" class="%s" hx-post="/ui/archive/%s/reviewed?from=modal" hx-target="this" hx-swap="outerHTML">%s</button>`,
+			btnClass,
+			template.HTMLEscapeString(updated.EntryID),
+			btnLabel,
+		)
+		// Also update the matching row toggle button in the background table via OOB swap.
+		var rowBtn bytes.Buffer
+		_ = s.templates.ExecuteTemplate(&rowBtn, "archive_review_toggle", toggleVM)
+		out.WriteString(strings.Replace(rowBtn.String(), "<button ", `<button hx-swap-oob="outerHTML" `, 1))
+	} else {
+		if err := s.templates.ExecuteTemplate(&out, "archive_review_toggle", toggleVM); err != nil {
+			s.logger.Error("template render failed", "template", "archive_review_toggle", "err", err)
+			http.Error(w, "template error", http.StatusInternalServerError)
+			return
+		}
+	}
 	s.writeArchiveReviewedButtonOOB(&out, reviewedVM)
 
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	_, _ = w.Write(out.Bytes())
+}
+
+func (s *Server) fastArchiveReviewedActionVM(ctx context.Context) archiveReviewedActionVM {
+	reviewedIDs, err := s.store.ListReviewedArchiveIDs(ctx)
+	if err != nil || len(reviewedIDs) == 0 {
+		return archiveReviewedActionVM{}
+	}
+
+	s.archMetaMu.Lock()
+	var (
+		count      int
+		totalBytes int64
+		unverified int
+		cacheMiss  bool
+	)
+	for id := range reviewedIDs {
+		meta, ok := s.archMetaCache[id]
+		if !ok {
+			cacheMiss = true
+			break
+		}
+		count++
+		totalBytes += meta.bytes
+		if !meta.verified {
+			unverified++
+		}
+	}
+	s.archMetaMu.Unlock()
+
+	if !cacheMiss {
+		return buildArchiveReviewedActionVM(count, totalBytes, unverified)
+	}
+
+	// Cold cache fallback (populates archMetaCache for subsequent instant clicks).
+	_, _, _, vm := s.queryArchiveRows(ctx, "", "", "", "")
+	return vm
 }
 
 func (s *Server) handleDeleteReviewedArchiveUI(w http.ResponseWriter, r *http.Request) {
@@ -454,14 +513,20 @@ func (s *Server) queryArchiveRows(ctx context.Context, search, statusFilter, sor
 	sf := strings.ToLower(strings.TrimSpace(statusFilter))
 
 	rows := make([]archiveRowVM, 0, len(entries))
+	freshMeta := make(map[string]cachedArchiveRowMeta, len(entries))
 	for _, e := range entries {
 		totalBytes += e.TotalBytes
 		vm := s.buildArchiveRowVM(e)
+		verified := vm.ShelvedExists && vm.M4BValid
+		freshMeta[e.EntryID] = cachedArchiveRowMeta{
+			bytes:    e.TotalBytes,
+			verified: verified,
+		}
 
 		if vm.Reviewed {
 			reviewedCount++
 			reviewedBytes += e.TotalBytes
-			if !(vm.ShelvedExists && vm.M4BValid) {
+			if !verified {
 				reviewedUnverifed++
 			}
 		}
@@ -492,6 +557,10 @@ func (s *Server) queryArchiveRows(ctx context.Context, search, statusFilter, sor
 		}
 		rows = append(rows, vm)
 	}
+
+	s.archMetaMu.Lock()
+	s.archMetaCache = freshMeta
+	s.archMetaMu.Unlock()
 
 	sortArchiveRows(rows, sortBy, sortDir)
 	return rows, totalAll, totalBytes, buildArchiveReviewedActionVM(reviewedCount, reviewedBytes, reviewedUnverifed)

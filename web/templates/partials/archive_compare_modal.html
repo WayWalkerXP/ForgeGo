@@ -137,9 +137,9 @@
           {{end}}
           <button type="button"
                   class="btn {{if .Reviewed}}btn-ok{{end}}"
-                  hx-post="/ui/archive/{{.EntryID}}/reviewed"
-                  hx-target="#modal-root"
-                  hx-swap="innerHTML">{{if .Reviewed}}✓ Reviewed (Unmark){{else}}○ Mark Reviewed{{end}}</button>
+                  hx-post="/ui/archive/{{.EntryID}}/reviewed?from=modal"
+                  hx-target="this"
+                  hx-swap="outerHTML">{{if .Reviewed}}✓ Reviewed (Unmark){{else}}○ Mark Reviewed{{end}}</button>
           <button type="button"
                   class="btn btn-danger"
                   hx-post="/ui/archive/{{.EntryID}}/delete"

@@ -19,6 +19,21 @@ import (
 	"github.com/waywalkerxp/forgego/internal/store"
 )
 
+type cachedArchiveMatch struct {
+	modUnixNano int64
+	totalBytes  int64
+	forgeID     string
+	matchSource string
+}
+
+type rawArchiveTarget struct {
+	EntryID    string
+	RelPath    string
+	AbsPath    string
+	IsFolder   bool
+	TotalBytes int64
+}
+
 // ArchiveEntry represents one archived original file, multi-track folder, or
 // raw archive (.zip/.tar) sitting in archive_dir alongside its matched shelved copy.
 type ArchiveEntry struct {
@@ -175,7 +190,7 @@ func (p *Pipeline) ListArchiveEntries(ctx context.Context) ([]ArchiveEntry, erro
 			bCopy := *matched
 			entry.MatchedBook = &bCopy
 			entry.MatchSource = source
-			if livePath, ok := p.resolveLiveBookPath(ctx, bCopy.ForgeID); ok {
+			if livePath, ok := p.resolveBookPathFromModel(bCopy); ok {
 				entry.ShelvedPath = livePath
 				entry.ShelvedExists = bCopy.Disposition == store.DispositionShelved
 			}
@@ -293,20 +308,107 @@ func (p *Pipeline) DeleteArchiveEntry(ctx context.Context, entryID string) (Arch
 
 // ToggleArchiveEntryReviewed toggles (or explicitly sets) the reviewed flag on one
 // archive_dir entry in SQLite so it can be included in batch deletion.
+// Uses a lightweight archive_dir scan (no SQLite books scan or ffprobe) for sub-5ms response.
 func (p *Pipeline) ToggleArchiveEntryReviewed(ctx context.Context, entryID string, explicit *bool) (ArchiveEntry, error) {
-	entry, err := p.GetArchiveEntry(ctx, entryID)
+	entryID = strings.TrimSpace(entryID)
+	if entryID == "" {
+		return ArchiveEntry{}, store.ErrNotFound
+	}
+	targets, err := p.scanRawArchiveTargets()
 	if err != nil {
 		return ArchiveEntry{}, err
 	}
-	next := !entry.Reviewed
+	var found *rawArchiveTarget
+	for i := range targets {
+		if targets[i].EntryID == entryID {
+			found = &targets[i]
+			break
+		}
+	}
+	if found == nil {
+		return ArchiveEntry{}, fmt.Errorf("archive entry %q: %w", entryID, store.ErrNotFound)
+	}
+	cur, err := p.store.IsArchiveReviewed(ctx, entryID)
+	if err != nil {
+		return ArchiveEntry{}, err
+	}
+	next := !cur
 	if explicit != nil {
 		next = *explicit
 	}
-	if err := p.store.SetArchiveReviewed(ctx, entry.EntryID, entry.RelPath, next); err != nil {
+	if err := p.store.SetArchiveReviewed(ctx, found.EntryID, found.RelPath, next); err != nil {
 		return ArchiveEntry{}, err
 	}
-	entry.Reviewed = next
-	return entry, nil
+	return ArchiveEntry{
+		EntryID:    found.EntryID,
+		RelPath:    found.RelPath,
+		AbsPath:    found.AbsPath,
+		IsFolder:   found.IsFolder,
+		TotalBytes: found.TotalBytes,
+		Reviewed:   next,
+	}, nil
+}
+
+func (p *Pipeline) scanRawArchiveTargets() ([]rawArchiveTarget, error) {
+	archiveDir := strings.TrimSpace(p.cfg.Paths.ArchiveDir)
+	if archiveDir == "" {
+		return nil, nil
+	}
+	absArchiveDir, err := filepath.Abs(archiveDir)
+	if err != nil {
+		return nil, fmt.Errorf("resolving archive_dir: %w", err)
+	}
+	absArchiveDir = filepath.Clean(absArchiveDir)
+
+	info, err := os.Stat(absArchiveDir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("stat archive_dir %q: %w", absArchiveDir, err)
+	}
+	if !info.IsDir() {
+		return nil, fmt.Errorf("archive_dir %q is not a directory", absArchiveDir)
+	}
+
+	scanRes, err := Scan(absArchiveDir)
+	if err != nil {
+		return nil, fmt.Errorf("scanning archive_dir: %w", err)
+	}
+	out := make([]rawArchiveTarget, 0, len(scanRes.Candidates)+len(scanRes.Archives))
+	for _, cand := range scanRes.Candidates {
+		absPath := filepath.Clean(cand.Path)
+		rel, relErr := filepath.Rel(absArchiveDir, absPath)
+		if relErr != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			continue
+		}
+		relSlash := filepath.ToSlash(rel)
+		totalBytes, _ := measureArchiveTarget(absPath, cand.IsFolder)
+		out = append(out, rawArchiveTarget{
+			EntryID:    ArchiveEntryID(relSlash),
+			RelPath:    relSlash,
+			AbsPath:    absPath,
+			IsFolder:   cand.IsFolder,
+			TotalBytes: totalBytes,
+		})
+	}
+	for _, arcPath := range scanRes.Archives {
+		absPath := filepath.Clean(arcPath)
+		rel, relErr := filepath.Rel(absArchiveDir, absPath)
+		if relErr != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			continue
+		}
+		relSlash := filepath.ToSlash(rel)
+		totalBytes, _ := measureArchiveTarget(absPath, false)
+		out = append(out, rawArchiveTarget{
+			EntryID:    ArchiveEntryID(relSlash),
+			RelPath:    relSlash,
+			AbsPath:    absPath,
+			IsFolder:   false,
+			TotalBytes: totalBytes,
+		})
+	}
+	return out, nil
 }
 
 // DeleteReviewedArchiveEntries permanently deletes every item in archive_dir
@@ -397,17 +499,54 @@ func (p *Pipeline) matchArchiveEntry(
 		return nil, ""
 	}
 
+	// Check cached fallback match result (keyed by EntryID + mtime + size) so we
+	// never re-run ffprobe / PartialFileHash / ReadTags on unchanged archived files.
+	modNano := entry.ModTime.UnixNano()
+	p.archMu.Lock()
+	if p.archMatchCache != nil {
+		if cached, ok := p.archMatchCache[entry.EntryID]; ok && cached.modUnixNano == modNano && cached.totalBytes == entry.TotalBytes {
+			p.archMu.Unlock()
+			if cached.forgeID == "" {
+				return nil, ""
+			}
+			if b, found := booksByID[cached.forgeID]; found {
+				return &b, cached.matchSource
+			}
+			return nil, ""
+		}
+	}
+	p.archMu.Unlock()
+
+	cacheResult := func(b *store.Book, src string) (*store.Book, string) {
+		fid := ""
+		if b != nil {
+			fid = b.ForgeID
+		}
+		p.archMu.Lock()
+		if p.archMatchCache == nil {
+			p.archMatchCache = make(map[string]cachedArchiveMatch)
+		}
+		p.archMatchCache[entry.EntryID] = cachedArchiveMatch{
+			modUnixNano: modNano,
+			totalBytes:  entry.TotalBytes,
+			forgeID:     fid,
+			matchSource: src,
+		}
+		p.archMu.Unlock()
+		return b, src
+	}
+
 	// 2. Sidecar or embedded FORGE_ID tag.
 	if entry.IsFolder {
 		if fid, err := identity.ReadSidecar(entry.AbsPath); err == nil && identity.IsValidForgeID(fid) {
 			if b, found := booksByID[fid]; found {
-				return &b, "forge_id"
+				return cacheResult(&b, "forge_id")
 			}
 		}
 	}
 	if fid, err := identity.ReadForgeID(ctx, entry.Files[0]); err == nil && identity.IsValidForgeID(fid) {
 		if b, found := booksByID[fid]; found {
-			return &b, "forge_id"
+			return cacheResult(&b, "forge_id")
 		}
 	}
 
@@ -415,7 +554,7 @@ func (p *Pipeline) matchArchiveEntry(
 	if hash, _, err := identity.PartialFileHash(entry.Files[0]); err == nil && hash != "" {
 		if fid, err := p.store.FindBookIDByArtifactHash(ctx, hash); err == nil {
 			if b, found := booksByID[fid]; found {
-				return &b, "artifact_hash"
+				return cacheResult(&b, "artifact_hash")
 			}
 		}
 	}
@@ -424,17 +563,17 @@ func (p *Pipeline) matchArchiveEntry(
 	if meta, err := media.ReadTags(ctx, entry.Files[0]); err == nil {
 		if asin := strings.ToUpper(strings.TrimSpace(meta.AudibleASIN)); asin != "" {
 			if b, found := shelvedByASIN[asin]; found {
-				return &b, "metadata"
+				return cacheResult(&b, "metadata")
 			}
 		}
 		if key := normalizeAuthorTitleKey(meta.EffectiveAuthor(), meta.EffectiveTitle()); key != "" {
 			if b, found := shelvedByAuthorTitle[key]; found {
-				return &b, "metadata"
+				return cacheResult(&b, "metadata")
 			}
 		}
 	}
 
-	return nil, ""
+	return cacheResult(nil, "")
 }
 
 func normalizeAuthorTitleKey(author, title string) string {

@@ -3,6 +3,65 @@
   const savedTheme = localStorage.getItem("forge-theme") || "dark";
   root.setAttribute("data-theme", savedTheme);
 
+  // Track all EventSource instances created by HTMX sse.js so we can close them
+  // immediately on navigation / unload and never exhaust HTTP/1.1's 6-connection limit.
+  const activeEventSources = [];
+  if (window.htmx && typeof window.htmx.createEventSource === "function") {
+    const origCreateEventSource = window.htmx.createEventSource;
+    window.htmx.createEventSource = function (url) {
+      const es = origCreateEventSource(url);
+      activeEventSources.push(es);
+      return es;
+    };
+  }
+
+  function closeAllSSE() {
+    while (activeEventSources.length > 0) {
+      const es = activeEventSources.pop();
+      try {
+        es.close();
+      } catch (_err) {}
+    }
+    const mp = document.getElementById("mini-player");
+    if (mp) {
+      const audio = mp.querySelector("audio");
+      if (audio) {
+        try {
+          audio.pause();
+          audio.removeAttribute("src");
+          audio.load();
+        } catch (_err) {}
+      }
+    }
+  }
+
+  window.addEventListener("pagehide", closeAllSSE);
+  window.addEventListener("beforeunload", closeAllSSE);
+  window.addEventListener("pageshow", function (e) {
+    if (e.persisted) {
+      window.location.reload();
+    }
+  });
+
+  // Close SSE synchronously on unmodified same-origin link clicks BEFORE the
+  // browser opens the navigation request so HTTP/1.1 sockets free immediately.
+  document.addEventListener("click", function (e) {
+    if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) {
+      return;
+    }
+    const link = e.target.closest && e.target.closest("a[href]");
+    if (!link || link.target || link.hasAttribute("download")) {
+      return;
+    }
+    const href = link.getAttribute("href") || "";
+    if (!href || href.startsWith("#") || href.startsWith("javascript:")) {
+      return;
+    }
+    if (link.origin === window.location.origin) {
+      closeAllSSE();
+    }
+  });
+
   let rememberedForgeId = null;
   let modalBusy = false;
   let lastClickedSubmitter = null;

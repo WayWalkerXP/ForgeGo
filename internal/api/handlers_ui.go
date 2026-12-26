@@ -283,6 +283,7 @@ func (s *Server) renderTemplate(w http.ResponseWriter, name string, data any) {
 			vm.VersionFull = version.Full()
 		}
 		data = vm
+		w.Header().Set("Cache-Control", "no-store")
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	if err := s.templates.ExecuteTemplate(w, name, data); err != nil {

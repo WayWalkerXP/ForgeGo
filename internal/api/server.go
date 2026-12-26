@@ -64,12 +64,29 @@ type Server struct {
 
 	m4bMu    sync.Mutex
 	m4bCache map[string]cachedM4BCheck
+
+	archMetaMu    sync.Mutex
+	archMetaCache map[string]cachedArchiveRowMeta
+
+	sseMu     sync.Mutex
+	sseNextID uint64
+	sseByIP   map[string][]*sseClientConn
+}
+
+type sseClientConn struct {
+	id     uint64
+	cancel context.CancelFunc
 }
 
 type cachedM4BCheck struct {
 	size      int64
 	mtimeNano int64
 	result    media.M4BValidation
+}
+
+type cachedArchiveRowMeta struct {
+	bytes    int64
+	verified bool
 }
 
 // NewServer constructs a fully wired HTTP handler for forge serve.
@@ -128,8 +145,10 @@ func NewServer(opts ServerOptions) (*Server, error) {
 		templates:  tmpl,
 		mux:        http.NewServeMux(),
 		aiPrimary:  opts.AIPrimary,
-		aiFallback: opts.AIFallback,
-		m4bCache:   make(map[string]cachedM4BCheck),
+		aiFallback:    opts.AIFallback,
+		m4bCache:      make(map[string]cachedM4BCheck),
+		archMetaCache: make(map[string]cachedArchiveRowMeta),
+		sseByIP:       make(map[string][]*sseClientConn),
 	}
 
 	if err := s.registerRoutes(); err != nil {

@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/waywalkerxp/forgego/internal/config"
@@ -74,6 +75,9 @@ type Pipeline struct {
 	cfg    config.Config
 	store  *store.Store
 	logger *slog.Logger
+
+	archMu         sync.Mutex
+	archMatchCache map[string]cachedArchiveMatch
 }
 
 // New constructs a Pipeline backed by cfg and st.
@@ -935,7 +939,14 @@ func (p *Pipeline) handleDuplicateConflict(ctx context.Context, forgeID, existin
 
 func (p *Pipeline) resolveLiveBookPath(ctx context.Context, forgeID string) (string, bool) {
 	book, err := p.store.GetBook(ctx, forgeID)
-	if err != nil || book.RelativePath == "" {
+	if err != nil {
+		return "", false
+	}
+	return p.resolveBookPathFromModel(book)
+}
+
+func (p *Pipeline) resolveBookPathFromModel(book store.Book) (string, bool) {
+	if book.RelativePath == "" {
 		return "", false
 	}
 
