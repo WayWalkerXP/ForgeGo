@@ -177,10 +177,16 @@
 
           <div class="modal-footer">
             <div style="display:flex;align-items:center;gap:10px;">
-              <button type="button" class="btn" onclick="forgeCloseModal()">Cancel</button>
+              <button type="button"
+                      id="btn-open-delete-confirm"
+                      class="btn btn-danger"
+                      hx-get="/ui/books/{{.Book.ForgeID}}/delete-confirm?tab={{.Tab}}"
+                      hx-target="#delete-modal-root"
+                      hx-swap="innerHTML">Delete File…</button>
               <span class="modal-saving-hint" aria-live="polite"></span>
             </div>
             <div style="display:flex;gap:8px;">
+              <button type="button" class="btn" onclick="forgeCloseModal()">Cancel</button>
               {{if .IsLibrary}}
                 <button type="submit" class="btn btn-warn" data-busy-label="Saving…">Save &amp; Write Tags</button>
               {{else}}
@@ -194,4 +200,5 @@
     </div>
   </div>
 </div>
+<div id="delete-modal-root"></div>
 {{end}}

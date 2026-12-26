@@ -30,7 +30,7 @@
 <div class="table-wrap"
      hx-get="/ui/incoming/table"
      hx-include="#book-search,#incoming-status,#book-sort,#book-dir"
-     hx-trigger="sse:book.updated, sse:proposal.created, sse:proposal.resolved, sse:operation.reverted, forgeBookSaved from:body"
+     hx-trigger="sse:book.updated, sse:proposal.created, sse:proposal.resolved, sse:operation.reverted, forgeBookSaved from:body, forgeBookDeleted from:body"
      hx-target="#incoming-table-body">
   <table class="dense">
     <thead>

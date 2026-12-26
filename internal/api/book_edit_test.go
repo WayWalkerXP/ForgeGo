@@ -297,3 +297,199 @@ func TestServer_IncomingVsLibraryEditAndManualAudibleLookup(t *testing.T) {
 		}
 	}
 }
+
+func TestServer_EditModalPermanentFileDeleteFlow(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	base := t.TempDir()
+	inDir := filepath.Join(base, "incoming")
+	libDir := filepath.Join(base, "library")
+	stateDir := filepath.Join(base, "state")
+	for _, d := range []string{inDir, libDir, stateDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatalf("mkdir: %v", err)
+		}
+	}
+
+	st, err := store.Open(ctx, filepath.Join(stateDir, "forge.sqlite3"))
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	defer st.Close()
+
+	cfg := config.Config{
+		LogLevel: "error",
+		Paths: config.PathsConfig{
+			IncomingDir: inDir,
+			LibraryDir:  libDir,
+			StateDir:    stateDir,
+		},
+		Safety:      config.SafetyConfig{SafeTagWrites: true},
+		Concurrency: config.ConcurrencyConfig{FFmpegWorkers: 1, IOWorkers: 2, AIWorkers: 1},
+		Audible:     config.AudibleConfig{Enabled: false, Region: "us"},
+	}
+
+	inPath := filepath.Join(inDir, "delete_me.m4b")
+	if err := os.WriteFile(inPath, []byte("incoming-audio"), 0o644); err != nil {
+		t.Fatalf("write incoming file: %v", err)
+	}
+	libBookDir := filepath.Join(libDir, "Test Author", "Library Delete")
+	if err := os.MkdirAll(libBookDir, 0o755); err != nil {
+		t.Fatalf("mkdir lib book dir: %v", err)
+	}
+	libPath := filepath.Join(libBookDir, "Library Delete.m4b")
+	if err := os.WriteFile(libPath, []byte("library-audio"), 0o644); err != nil {
+		t.Fatalf("write library file: %v", err)
+	}
+
+	inID, _ := identity.NewForgeID()
+	libID, _ := identity.NewForgeID()
+	if err := identity.WriteSidecar(libBookDir, libID); err != nil {
+		t.Fatalf("WriteSidecar: %v", err)
+	}
+
+	if _, err := st.CreateBook(ctx, store.Book{
+		ForgeID:      inID,
+		RelativePath: "delete_me.m4b",
+		Disposition:  store.DispositionIncoming,
+		Author:       "Test Author",
+		Title:        "Delete Me Book",
+		DurationSec:  3600,
+		Format:       "m4b",
+	}); err != nil {
+		t.Fatalf("CreateBook incoming: %v", err)
+	}
+	if _, err := st.CreateBook(ctx, store.Book{
+		ForgeID:      libID,
+		RelativePath: "Test Author/Library Delete/Library Delete.m4b",
+		Disposition:  store.DispositionShelved,
+		Author:       "Test Author",
+		Title:        "Library Delete",
+		DurationSec:  7200,
+		Format:       "m4b",
+	}); err != nil {
+		t.Fatalf("CreateBook library: %v", err)
+	}
+
+	pipe := pipeline.New(cfg, st, nil)
+	srv, err := api.NewServer(api.ServerOptions{
+		Config:   cfg,
+		Store:    st,
+		Pipeline: pipe,
+	})
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	// 1. Edit Metadata modal includes Delete File button targeting #delete-modal-root.
+	resp, err := http.Get(ts.URL + "/ui/books/" + inID + "/modal?tab=incoming&mode=edit")
+	if err != nil {
+		t.Fatalf("GET modal: %v", err)
+	}
+	modalBody, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET modal status = %d", resp.StatusCode)
+	}
+	modalHTML := string(modalBody)
+	for _, want := range []string{
+		`Delete File…`,
+		`hx-get="/ui/books/` + inID + `/delete-confirm?tab=incoming"`,
+		`hx-target="#delete-modal-root"`,
+		`<div id="delete-modal-root"></div>`,
+	} {
+		if !strings.Contains(modalHTML, want) {
+			t.Errorf("Edit Metadata modal HTML missing %q", want)
+		}
+	}
+
+	// 2. Scary confirmation popup renders permanent/cannot-be-undone warning and return-to-edit cancel action.
+	resp, err = http.Get(ts.URL + "/ui/books/" + inID + "/delete-confirm?tab=incoming")
+	if err != nil {
+		t.Fatalf("GET delete-confirm: %v", err)
+	}
+	confirmBody, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET delete-confirm status = %d", resp.StatusCode)
+	}
+	confirmHTML := string(confirmBody)
+	for _, want := range []string{
+		"PERMANENT FILE DELETION",
+		"PERMANENT AND CANNOT BE UNDONE",
+		inPath,
+		"forgeCloseDeleteConfirm()",
+		"Return to Edit Metadata",
+		`hx-post="/ui/books/` + inID + `/delete-file"`,
+	} {
+		if !strings.Contains(confirmHTML, want) {
+			t.Errorf("delete-confirm HTML missing %q", want)
+		}
+	}
+	// Before confirmation (i.e. if user declines), file and DB row must remain intact.
+	if _, err := os.Stat(inPath); err != nil {
+		t.Fatalf("file should still exist before confirmation: %v", err)
+	}
+	if _, err := st.GetBook(ctx, inID); err != nil {
+		t.Fatalf("book should still exist in SQLite before confirmation: %v", err)
+	}
+
+	// 3. Confirming deletion via POST /ui/books/{id}/delete-file deletes file + DB row and emits ASCII HX-Trigger + OOB toast.
+	form := url.Values{"tab": {"incoming"}}
+	resp, err = http.Post(ts.URL+"/ui/books/"+inID+"/delete-file", "application/x-www-form-urlencoded", bytes.NewBufferString(form.Encode()))
+	if err != nil {
+		t.Fatalf("POST delete-file: %v", err)
+	}
+	delBody, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("POST delete-file status = %d: %s", resp.StatusCode, string(delBody))
+	}
+	hxTrigger := resp.Header.Get("HX-Trigger")
+	if !strings.Contains(hxTrigger, `"forgeBookDeleted"`) || !strings.Contains(hxTrigger, inID) {
+		t.Errorf("unexpected HX-Trigger header: %q", hxTrigger)
+	}
+	for i := 0; i < len(hxTrigger); i++ {
+		if hxTrigger[i] >= 128 {
+			t.Errorf("HX-Trigger header contains non-ASCII byte %d: %q", hxTrigger[i], hxTrigger)
+		}
+	}
+	delHTML := string(delBody)
+	for _, want := range []string{`id="toast-area"`, `Delete Me Book`, `id="nav-pill-incoming"`, `id="nav-pill-library"`} {
+		if !strings.Contains(delHTML, want) {
+			t.Errorf("delete-file response HTML missing %q: %s", want, delHTML)
+		}
+	}
+	if _, err := os.Stat(inPath); !os.IsNotExist(err) {
+		t.Fatalf("expected incoming file deleted on disk, stat err = %v", err)
+	}
+	if _, err := st.GetBook(ctx, inID); err == nil {
+		t.Fatal("expected incoming book deleted from SQLite")
+	}
+
+	// 4. REST API DELETE /api/books/{id}?delete_file=true permanently deletes library file, sidecar, empty dirs, and DB row.
+	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, ts.URL+"/api/books/"+libID+"?delete_file=true", nil)
+	if err != nil {
+		t.Fatalf("NewRequestWithContext: %v", err)
+	}
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("DELETE /api/books?delete_file=true: %v", err)
+	}
+	apiBody, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("DELETE /api/books?delete_file=true status = %d: %s", resp.StatusCode, string(apiBody))
+	}
+	if _, err := os.Stat(libPath); !os.IsNotExist(err) {
+		t.Fatalf("expected library file deleted, stat err = %v", err)
+	}
+	if _, err := os.Stat(libBookDir); !os.IsNotExist(err) {
+		t.Fatalf("expected empty library book dir pruned, stat err = %v", err)
+	}
+	if _, err := st.GetBook(ctx, libID); err == nil {
+		t.Fatal("expected library book deleted from SQLite")
+	}
+}

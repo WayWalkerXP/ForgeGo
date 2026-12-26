@@ -897,3 +897,137 @@ table.dense thead th.sortable.is-sorted {
 #toast-area .notice {
   cursor: pointer;
 }
+
+/* Scary Permanent Delete Confirmation Popup */
+.modal-backdrop-danger {
+  z-index: 95;
+  background: radial-gradient(circle at center, rgba(157, 0, 6, 0.42) 0%, rgba(12, 13, 14, 0.88) 75%);
+}
+
+.modal-dialog-danger {
+  width: min(580px, 94vw);
+  border: 2px solid var(--red);
+  box-shadow:
+    0 0 0 1px rgba(251, 73, 52, 0.4),
+    0 18px 48px rgba(0, 0, 0, 0.8),
+    0 0 34px rgba(204, 36, 29, 0.48);
+}
+
+.modal-header-danger {
+  background: var(--red-dim);
+  color: #fbf1c7;
+  border-bottom: 2px solid var(--red);
+}
+
+.modal-header-danger .modal-title {
+  color: #fbf1c7;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+}
+
+.danger-header-title {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.danger-icon {
+  font-size: 22px;
+  line-height: 1;
+  color: #fabd2f;
+}
+
+.danger-header-sub {
+  font-size: 11px;
+  color: #f9f5d7;
+  opacity: 0.92;
+  margin-top: 2px;
+}
+
+.btn-danger-header-close {
+  background: rgba(29, 32, 33, 0.35);
+  color: #fbf1c7;
+  border-color: rgba(251, 241, 199, 0.45);
+}
+
+.btn-danger-header-close:hover {
+  background: rgba(29, 32, 33, 0.65);
+  color: #ffffff;
+}
+
+.danger-callout {
+  background: rgba(204, 36, 29, 0.16);
+  border: 2px solid var(--red);
+  border-left-width: 5px;
+  border-radius: 2px;
+  padding: 10px 12px;
+  margin-bottom: 12px;
+  color: var(--fg0);
+  line-height: 1.45;
+}
+
+.danger-callout-headline {
+  color: var(--red);
+  font-weight: 800;
+  font-size: 12px;
+  letter-spacing: 0.03em;
+  margin-bottom: 6px;
+}
+
+.danger-target-box {
+  background: var(--bg-hard);
+  border: 1px solid var(--bg2);
+  border-radius: 2px;
+  padding: 8px 10px;
+  margin-bottom: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 11px;
+}
+
+.danger-target-row {
+  display: grid;
+  grid-template-columns: 74px 1fr;
+  gap: 8px;
+  align-items: baseline;
+}
+
+.danger-target-label {
+  color: var(--fg4);
+  font-weight: 700;
+  text-transform: uppercase;
+  font-size: 10px;
+}
+
+.danger-path {
+  word-break: break-all;
+  color: var(--orange);
+}
+
+.danger-confirm-prompt {
+  font-weight: 700;
+  color: var(--fg0);
+  margin-bottom: 4px;
+}
+
+.danger-modal-footer {
+  flex-wrap: wrap;
+}
+
+.btn-danger-solid {
+  background: var(--red);
+  color: #1d2021;
+  border-color: var(--red);
+  font-weight: 800;
+}
+
+.btn-danger-solid:hover {
+  background: var(--red-dim);
+  color: #fbf1c7;
+  border-color: var(--red);
+}
+
+[data-theme="light"] .btn-danger-solid {
+  color: #fbf1c7;
+}

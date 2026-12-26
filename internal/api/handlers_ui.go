@@ -105,6 +105,21 @@ type playerVM struct {
 	Filename string
 }
 
+type deleteConfirmModalVM struct {
+	Book            store.Book
+	ShortID         string
+	Tab             string
+	IsLibrary       bool
+	DisplayTitle    string
+	DurationDisplay string
+	AudioDisplay    string
+	ExistsOnDisk    bool
+	IsFolder        bool
+	TargetSummary   string
+	SizeDisplay     string
+	DisplayPath     string
+}
+
 type audibleCandidateVM struct {
 	Index           int
 	Product         audible.Product
@@ -704,6 +719,111 @@ func (s *Server) handleDeleteBookUI(w http.ResponseWriter, r *http.Request) {
 	}
 	s.bus.Publish(jobs.Event{Type: jobs.EventBookUpdated, ForgeID: forgeID})
 	s.renderNotice(w, false, fmt.Sprintf("Removed %s from database", label))
+}
+
+func (s *Server) handleBookDeleteConfirmUI(w http.ResponseWriter, r *http.Request) {
+	forgeID := strings.TrimSpace(r.PathValue("id"))
+	tab := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("tab")))
+
+	book, err := s.store.GetBook(r.Context(), forgeID)
+	if err != nil {
+		s.renderModalError(w, "Book not found: "+err.Error())
+		return
+	}
+
+	target, err := s.pipeline.InspectBookDiskTarget(book)
+	if err != nil {
+		s.renderModalError(w, err.Error())
+		return
+	}
+
+	isLib := book.Disposition == store.DispositionShelved || book.Disposition == store.DispositionMissing
+	if tab == "" {
+		if isLib {
+			tab = "library"
+		} else {
+			tab = "incoming"
+		}
+	}
+
+	targetSummary := "Missing on disk (database record only)"
+	displayPath := book.RelativePath
+	if target.Exists {
+		displayPath = target.Path
+		if target.IsFolder {
+			targetSummary = fmt.Sprintf("Folder (%d audio tracks)", target.AudioFiles)
+		} else {
+			targetSummary = "Single file"
+		}
+	}
+
+	s.renderTemplate(w, "delete_confirm_modal", deleteConfirmModalVM{
+		Book:            book,
+		ShortID:         shortID(book.ForgeID),
+		Tab:             tab,
+		IsLibrary:       isLib,
+		DisplayTitle:    bookDisplayName(book),
+		DurationDisplay: formatDuration(book.DurationSec),
+		AudioDisplay:    formatAudioStream(book.BitrateKbps, book.Channels),
+		ExistsOnDisk:    target.Exists,
+		IsFolder:        target.IsFolder,
+		TargetSummary:   targetSummary,
+		SizeDisplay:     formatBytes(target.TotalBytes),
+		DisplayPath:     displayPath,
+	})
+}
+
+func (s *Server) handleDeleteBookFileUI(w http.ResponseWriter, r *http.Request) {
+	forgeID := strings.TrimSpace(r.PathValue("id"))
+	_ = r.ParseForm()
+	tab := strings.ToLower(strings.TrimSpace(r.FormValue("tab")))
+
+	s.cancelActiveBookJobs(r.Context(), forgeID)
+	res, err := s.pipeline.DeleteBookPermanently(r.Context(), forgeID)
+	if err != nil {
+		w.Header().Set("HX-Retarget", "#delete-modal-error")
+		w.Header().Set("HX-Reswap", "innerHTML")
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = fmt.Fprintf(w, `<div class="notice notice-err">Delete failed: %s</div>`, template.HTMLEscapeString(err.Error()))
+		return
+	}
+
+	if tab == "" {
+		if res.Book.Disposition == store.DispositionShelved || res.Book.Disposition == store.DispositionMissing {
+			tab = "library"
+		} else {
+			tab = "incoming"
+		}
+	}
+
+	s.bus.Publish(jobs.Event{Type: jobs.EventBookUpdated, ForgeID: forgeID})
+	counts := s.loadNavCounts(r.Context())
+
+	trigPayload, _ := json.Marshal(map[string]any{
+		"forgeBookDeleted": map[string]string{
+			"forgeId": forgeID,
+			"tab":     tab,
+		},
+	})
+	w.Header().Set("HX-Trigger", string(trigPayload))
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+
+	name := bookDisplayName(res.Book)
+	msg := fmt.Sprintf("Permanently deleted file for %q", name)
+	if res.WasMissing {
+		msg = fmt.Sprintf("Removed %q from database (file was already missing on disk)", name)
+	} else if res.WasFolder {
+		msg = fmt.Sprintf("Permanently deleted folder for %q", name)
+	}
+
+	_, _ = fmt.Fprintf(w,
+		`<div id="toast-area" hx-swap-oob="innerHTML"><div class="notice notice-ok">%s</div></div>`+
+			`<span id="nav-pill-incoming" hx-swap-oob="innerHTML">%d</span>`+
+			`<span id="nav-pill-library" hx-swap-oob="innerHTML">%d</span>`,
+		template.HTMLEscapeString(msg),
+		counts.IncomingBooks,
+		counts.LibraryBooks,
+	)
 }
 
 func (s *Server) handleDuplicateModalUI(w http.ResponseWriter, r *http.Request) {

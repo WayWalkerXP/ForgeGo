@@ -195,6 +195,8 @@ func (s *Server) registerRoutes() error {
 	s.mux.HandleFunc("POST /ui/books/{id}/duplicate/resolve", s.handleResolveDuplicateUI)
 	s.mux.HandleFunc("POST /ui/books/{id}/clean", s.handleCleanBookUI)
 	s.mux.HandleFunc("POST /ui/books/{id}/delete", s.handleDeleteBookUI)
+	s.mux.HandleFunc("GET /ui/books/{id}/delete-confirm", s.handleBookDeleteConfirmUI)
+	s.mux.HandleFunc("POST /ui/books/{id}/delete-file", s.handleDeleteBookFileUI)
 	s.mux.HandleFunc("GET /ui/proposals/list", s.handleProposalListUI)
 	s.mux.HandleFunc("GET /ui/proposals/{id}", s.handleProposalDetailUI)
 	s.mux.HandleFunc("POST /ui/proposals/{id}/approve", s.handleApproveProposalUI)

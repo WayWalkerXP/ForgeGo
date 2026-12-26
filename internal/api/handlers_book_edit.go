@@ -202,8 +202,46 @@ func (s *Server) handleAudibleSearchBookAPI(w http.ResponseWriter, r *http.Reque
 	writeJSON(w, http.StatusOK, res)
 }
 
+func (s *Server) cancelActiveBookJobs(ctx context.Context, forgeID string) {
+	if s.runner == nil {
+		return
+	}
+	list, err := s.store.ListJobs(ctx, store.JobFilter{ForgeID: forgeID, Limit: 50})
+	if err != nil {
+		return
+	}
+	for _, j := range list {
+		if j.Status == store.JobStatusQueued || j.Status == store.JobStatusRunning {
+			s.runner.Cancel(j.ID)
+		}
+	}
+}
+
 func (s *Server) handleDeleteBookAPI(w http.ResponseWriter, r *http.Request) {
 	forgeID := strings.TrimSpace(r.PathValue("id"))
+	if r.URL.Query().Get("delete_file") == "true" {
+		s.cancelActiveBookJobs(r.Context(), forgeID)
+		res, err := s.pipeline.DeleteBookPermanently(r.Context(), forgeID)
+		if err != nil {
+			switch {
+			case errors.Is(err, store.ErrNotFound):
+				writeAPIError(w, http.StatusNotFound, "book not found")
+			case errors.Is(err, pipeline.ErrPathOutsideRoots):
+				writeAPIError(w, http.StatusBadRequest, err.Error())
+			default:
+				writeAPIError(w, http.StatusInternalServerError, err.Error())
+			}
+			return
+		}
+		s.bus.Publish(jobs.Event{Type: jobs.EventBookUpdated, ForgeID: forgeID})
+		writeJSON(w, http.StatusOK, map[string]any{
+			"deleted":      forgeID,
+			"deleted_path": res.DeletedPath,
+			"was_missing":  res.WasMissing,
+		})
+		return
+	}
+
 	_ = s.store.ClearDuplicateLinks(r.Context(), forgeID)
 	if err := s.store.DeleteBook(r.Context(), forgeID); err != nil {
 		if errors.Is(err, store.ErrNotFound) {

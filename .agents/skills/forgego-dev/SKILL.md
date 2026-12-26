@@ -133,7 +133,7 @@ Preserve these rules across pipeline, store, API, Web UI, and TUI changes:
      cover the changed behavior.
 
 3. **Respect deployment & git boundaries**:
-   - The owner rebuilds and installs `~/.local/bin/forge` via `./rebuild` (with
-     `-buildvcs=true`), restarts `forge serve` manually (`Ctrl-C` graceful
-     shutdown), and handles `git commit`/`gh` pushes. Do not restart the live
-     server or push to GitHub unless explicitly asked.
+   - The owner rebuilds and installs `/usr/local/bin/forge` (`root:root`) and
+     restarts `forge.service` via `./rebuild` (with `-buildvcs=true` and
+     `sudo`), and handles `git commit`/`gh` pushes. Do not run `./rebuild`,
+     restart the live server, or push to GitHub unless explicitly asked.

@@ -64,7 +64,7 @@ Current schema version: **v5**.
   - `GET/PUT /api/settings`, `POST /api/settings/models`, `GET/POST /api/prompts`
 - **HTMX fragments**:
   - `/ui/incoming/table`, `/ui/books/table`, `/ui/player/{id}`
-  - `/ui/books/{id}/{modal,metadata,ready,audible/search,audible/compare,duplicate,duplicate/resolve,clean,delete}`
+  - `/ui/books/{id}/{modal,metadata,ready,audible/search,audible/compare,duplicate,duplicate/resolve,clean,delete,delete-confirm,delete-file}`
   - `/ui/proposals/{list,{id},{id}/approve,{id}/reject,{id}/revert}`
   - `/ui/jobs/{table,{id}/cancel}`, `/ui/operations/{table,{id}/revert}`
   - `/ui/settings/{save,clear-key,models,prompt}`

@@ -81,6 +81,18 @@
     }
   };
 
+  window.forgeCloseDeleteConfirm = function () {
+    if (modalBusy) return;
+    const deleteRoot = document.getElementById("delete-modal-root");
+    if (deleteRoot) {
+      deleteRoot.innerHTML = "";
+    }
+    const triggerBtn = document.getElementById("btn-open-delete-confirm");
+    if (triggerBtn) {
+      triggerBtn.focus();
+    }
+  };
+
   function syncSortHeaders() {
     const sortInput = document.getElementById("book-sort");
     const dirInput = document.getElementById("book-dir");
@@ -185,6 +197,12 @@
     }
   });
 
+  document.body.addEventListener("forgeBookDeleted", function (e) {
+    if (e.detail && e.detail.forgeId && rememberedForgeId === e.detail.forgeId) {
+      rememberedForgeId = null;
+    }
+  });
+
   document.body.addEventListener("forgeLibraryCount", function (e) {
     const el = document.getElementById("library-count-summary");
     if (el && e.detail && typeof e.detail.text === "string") {
@@ -193,8 +211,15 @@
   });
 
   document.body.addEventListener("htmx:afterSwap", function (e) {
-    if (!rememberedForgeId) return;
     const target = e.detail && e.detail.target;
+    if (target && target.id === "delete-modal-root") {
+      const cancelBtn = target.querySelector("#btn-cancel-delete");
+      if (cancelBtn) {
+        cancelBtn.focus();
+      }
+      return;
+    }
+    if (!rememberedForgeId) return;
     if (target && (target.id === "incoming-table-body" || target.id === "books-table-body")) {
       applyRowSelection(rememberedForgeId, true);
     }
@@ -247,9 +272,12 @@
       if (isSaveForm) {
         const hint = form.querySelector(".modal-saving-hint");
         if (hint) {
-          hint.textContent = isLibrary
-            ? "Writing tags to file — large files over network storage may take a minute…"
-            : "Saving changes…";
+          const customHint = form.getAttribute("data-busy-hint");
+          hint.textContent = customHint
+            ? customHint
+            : (isLibrary
+                ? "Writing tags to file — large files over network storage may take a minute…"
+                : "Saving changes…");
         }
       }
     } else {
@@ -303,6 +331,12 @@
 
   document.addEventListener("keydown", function (e) {
     if (e.key === "Escape") {
+      const deleteRoot = document.getElementById("delete-modal-root");
+      if (deleteRoot && deleteRoot.innerHTML.trim() !== "") {
+        e.preventDefault();
+        window.forgeCloseDeleteConfirm();
+        return;
+      }
       const modalRoot = document.getElementById("modal-root");
       if (modalRoot && modalRoot.innerHTML.trim() !== "") {
         e.preventDefault();

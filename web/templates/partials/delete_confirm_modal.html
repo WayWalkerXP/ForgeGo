@@ -1,0 +1,87 @@
+{{define "delete_confirm_modal"}}
+<div class="modal-backdrop modal-backdrop-danger" onclick="if (event.target === this) forgeCloseDeleteConfirm()">
+  <div class="modal-dialog modal-dialog-danger" role="alertdialog" aria-modal="true" aria-labelledby="delete-confirm-title">
+    <div class="modal-header modal-header-danger">
+      <div class="danger-header-title">
+        <span class="danger-icon" aria-hidden="true">⚠</span>
+        <div>
+          <h2 id="delete-confirm-title" class="modal-title">DANGER — PERMANENT FILE DELETION</h2>
+          <div class="danger-header-sub">This action destroys data immediately and cannot be undone</div>
+        </div>
+      </div>
+      <div class="modal-header-actions">
+        <button type="button" class="btn btn-xs btn-danger-header-close" onclick="forgeCloseDeleteConfirm()" title="Return to Edit Metadata (Esc)">✕</button>
+      </div>
+    </div>
+
+    <div id="delete-modal-error"></div>
+
+    <div class="modal-body">
+      <div class="danger-callout">
+        <div class="danger-callout-headline">WARNING: THIS DELETION IS PERMANENT AND CANNOT BE UNDONE.</div>
+        {{if .IsLibrary}}
+          <p>
+            Confirming will <strong>permanently delete</strong> this audiobook {{if .IsFolder}}folder and all tracks inside it{{else}}file{{end}} from your <strong>Library</strong> storage, remove its <code>.forge_id</code> sidecar and empty book folders, and purge its metadata, AI proposals, and rollback history from ForgeGo.
+            <strong>Operations History cannot restore a deleted file.</strong>
+          </p>
+        {{else}}
+          <p>
+            Confirming will <strong>permanently delete</strong> this incoming audiobook {{if .IsFolder}}folder and all tracks inside it{{else}}file{{end}} from disk — <strong>it will NOT be archived or moved to duplicates</strong> — and purge its staged metadata and history from ForgeGo.
+          </p>
+        {{end}}
+      </div>
+
+      <div class="danger-target-box">
+        <div class="danger-target-row">
+          <span class="danger-target-label">Book</span>
+          <span>
+            <strong>{{.DisplayTitle}}</strong>{{if .Book.Author}} <span class="muted">by {{.Book.Author}}</span>{{end}}
+          </span>
+        </div>
+        <div class="danger-target-row">
+          <span class="danger-target-label">Location</span>
+          <span>
+            {{if .IsLibrary}}Library{{else}}Incoming{{end}}
+            · FORGE_ID <span title="{{.Book.ForgeID}}">{{.ShortID}}</span>
+          </span>
+        </div>
+        <div class="danger-target-row">
+          <span class="danger-target-label">Details</span>
+          <span>
+            {{.TargetSummary}}{{if .Book.Format}} · {{.Book.Format}}{{end}}{{if ne .DurationDisplay "—"}} · {{.DurationDisplay}}{{end}}{{if ne .SizeDisplay "—"}} · {{.SizeDisplay}}{{end}}
+          </span>
+        </div>
+        <div class="danger-target-row">
+          <span class="danger-target-label">Disk Path</span>
+          <code class="danger-path">{{.DisplayPath}}</code>
+        </div>
+      </div>
+
+      <p class="danger-confirm-prompt">
+        Are you absolutely sure you want to permanently delete this {{if .IsFolder}}folder{{else}}file{{end}}?
+      </p>
+
+      <form id="book-delete-confirm-form"
+            data-save-form="true"
+            data-busy-hint="Permanently deleting from disk…"
+            hx-post="/ui/books/{{.Book.ForgeID}}/delete-file"
+            hx-target="#modal-root"
+            hx-swap="innerHTML">
+        <input type="hidden" name="tab" value="{{.Tab}}">
+        <div class="modal-footer danger-modal-footer">
+          <button type="button"
+                  id="btn-cancel-delete"
+                  class="btn"
+                  onclick="forgeCloseDeleteConfirm()">← No, Keep File (Return to Edit Metadata)</button>
+          <div style="display:flex;align-items:center;gap:10px;">
+            <span class="modal-saving-hint" aria-live="polite"></span>
+            <button type="submit"
+                    class="btn btn-danger-solid"
+                    data-busy-label="Deleting…">Yes, Permanently Delete {{if .IsFolder}}Folder{{else}}File{{end}}</button>
+          </div>
+        </div>
+      </form>
+    </div>
+  </div>
+</div>
+{{end}}

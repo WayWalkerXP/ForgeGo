@@ -16,10 +16,10 @@
       <span class="muted" style="font-size:10px;margin-right:6px;" title="{{.VersionFull}}">v{{.VersionShort}}</span>
       <nav class="nav-tabs">
         <a class="nav-tab {{if eq .ActiveTab "incoming"}}active{{end}}" href="/">
-          Incoming <span class="pill">{{.Counts.IncomingBooks}}</span>
+          Incoming <span id="nav-pill-incoming" class="pill">{{.Counts.IncomingBooks}}</span>
         </a>
         <a class="nav-tab {{if eq .ActiveTab "library"}}active{{end}}" href="/library">
-          Library <span class="pill">{{.Counts.LibraryBooks}}</span>
+          Library <span id="nav-pill-library" class="pill">{{.Counts.LibraryBooks}}</span>
         </a>
         <a class="nav-tab {{if eq .ActiveTab "review"}}active{{end}}" href="/review">
           Review Inbox
