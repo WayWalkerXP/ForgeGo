@@ -22,6 +22,7 @@ import (
 	"github.com/waywalkerxp/forgego/internal/audible"
 	"github.com/waywalkerxp/forgego/internal/config"
 	"github.com/waywalkerxp/forgego/internal/jobs"
+	"github.com/waywalkerxp/forgego/internal/media"
 	"github.com/waywalkerxp/forgego/internal/pipeline"
 	"github.com/waywalkerxp/forgego/internal/secrets"
 	"github.com/waywalkerxp/forgego/internal/store"
@@ -60,6 +61,15 @@ type Server struct {
 	aiFallback ai.Provider
 
 	aiMu sync.RWMutex
+
+	m4bMu    sync.Mutex
+	m4bCache map[string]cachedM4BCheck
+}
+
+type cachedM4BCheck struct {
+	size      int64
+	mtimeNano int64
+	result    media.M4BValidation
 }
 
 // NewServer constructs a fully wired HTTP handler for forge serve.
@@ -119,6 +129,7 @@ func NewServer(opts ServerOptions) (*Server, error) {
 		mux:        http.NewServeMux(),
 		aiPrimary:  opts.AIPrimary,
 		aiFallback: opts.AIFallback,
+		m4bCache:   make(map[string]cachedM4BCheck),
 	}
 
 	if err := s.registerRoutes(); err != nil {
@@ -171,6 +182,11 @@ func (s *Server) registerRoutes() error {
 	s.mux.HandleFunc("POST /api/library/sync", s.handleLibrarySyncAPI)
 	s.mux.HandleFunc("GET /api/operations", s.handleListOperationsAPI)
 	s.mux.HandleFunc("POST /api/operations/{id}/revert", s.handleRevertOperationAPI)
+	s.mux.HandleFunc("GET /api/archive", s.handleListArchiveAPI)
+	s.mux.HandleFunc("GET /api/archive/{id}/cover", s.handleArchiveCover)
+	s.mux.HandleFunc("POST /api/archive/{id}/reviewed", s.handleToggleArchiveReviewedAPI)
+	s.mux.HandleFunc("POST /api/archive/delete-reviewed", s.handleDeleteReviewedArchiveAPI)
+	s.mux.HandleFunc("DELETE /api/archive/{id}", s.handleDeleteArchiveEntryAPI)
 	s.mux.HandleFunc("GET /api/settings", s.handleGetSettingsAPI)
 	s.mux.HandleFunc("PUT /api/settings", s.handleSaveSettingsAPI)
 	s.mux.HandleFunc("POST /api/settings/models", s.handleListModelsAPI)
@@ -183,6 +199,7 @@ func (s *Server) registerRoutes() error {
 	s.mux.HandleFunc("GET /library", s.handleLibraryPage)
 	s.mux.HandleFunc("GET /review", s.handleReviewPage)
 	s.mux.HandleFunc("GET /jobs", s.handleJobsPage)
+	s.mux.HandleFunc("GET /archive", s.handleArchivePage)
 	s.mux.HandleFunc("GET /settings", s.handleSettingsPage)
 
 	// HTMX fragment routes
@@ -212,6 +229,11 @@ func (s *Server) registerRoutes() error {
 	s.mux.HandleFunc("POST /ui/jobs/{id}/cancel", s.handleCancelJobUI)
 	s.mux.HandleFunc("GET /ui/operations/table", s.handleOperationsTableUI)
 	s.mux.HandleFunc("POST /ui/operations/{id}/revert", s.handleRevertOperationUI)
+	s.mux.HandleFunc("GET /ui/archive/table", s.handleArchiveTableUI)
+	s.mux.HandleFunc("GET /ui/archive/{id}/compare", s.handleArchiveCompareModalUI)
+	s.mux.HandleFunc("POST /ui/archive/{id}/reviewed", s.handleToggleArchiveReviewedUI)
+	s.mux.HandleFunc("POST /ui/archive/{id}/delete", s.handleDeleteArchiveEntryUI)
+	s.mux.HandleFunc("POST /ui/archive/delete-reviewed", s.handleDeleteReviewedArchiveUI)
 	s.mux.HandleFunc("POST /ui/settings/save", s.handleSaveSettingsUI)
 	s.mux.HandleFunc("POST /ui/settings/clear-key", s.handleClearKeyUI)
 	s.mux.HandleFunc("POST /ui/settings/models", s.handleFetchModelsUI)

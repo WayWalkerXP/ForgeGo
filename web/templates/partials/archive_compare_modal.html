@@ -1,0 +1,154 @@
+{{define "archive_compare_modal"}}
+<div class="modal-backdrop" onclick="if (event.target === this) forgeCloseModal()">
+  <div class="modal-dialog" role="dialog" aria-modal="true" data-archive-entry="{{.EntryID}}">
+    <div class="modal-header">
+      <div>
+        <h2 class="modal-title">
+          Archive vs. Shelved Metadata — {{if .Shelved.Title}}{{.Shelved.Title}}{{else}}{{.RelPath}}{{end}}
+        </h2>
+        <div class="muted" style="font-size: 11px;">
+          Archived: <code>{{.RelPath}}</code>
+          {{if .Shelved.ShortID}} · Library FORGE_ID <span title="{{.Shelved.ForgeID}}">{{.Shelved.ShortID}}</span>{{end}}
+        </div>
+      </div>
+      <div class="modal-header-actions">
+        {{if .CanPlay}}
+          <button type="button"
+                  class="btn btn-xs btn-play"
+                  title="Play shelved M4B"
+                  onclick="openPlayer('{{.ForgeID}}')">▶ Play Shelved</button>
+        {{end}}
+        <button type="button" class="btn btn-xs" onclick="forgeCloseModal()" title="Close (Esc)">✕</button>
+      </div>
+    </div>
+
+    <div id="modal-error"></div>
+
+    <div id="modal-body" class="modal-body">
+      {{if .WarnUnverified}}
+        <div class="notice notice-warn" style="margin-bottom: 10px;">
+          <strong>Caution:</strong> A valid shelved M4B copy was not confirmed on disk for this archived item. Double-check your Library before deleting the archived original.
+        </div>
+      {{end}}
+
+      <div class="compare-covers">
+        <div class="compare-cover-col">
+          <div class="compare-col-title">
+            {{.Shelved.Heading}}
+            <span class="badge {{.Shelved.BadgeClass}}" style="margin-left:6px;">{{.Shelved.BadgeLabel}}</span>
+            {{if .Shelved.HasM4BCheck}}
+              <span class="badge {{.Shelved.M4BClass}}" style="margin-left:4px;" title="{{.Shelved.M4BTooltip}}">{{.Shelved.M4BLabel}}</span>
+            {{end}}
+          </div>
+          <div style="display:flex;gap:12px;align-items:flex-start;">
+            <div class="cover-stack">
+              <div class="cover-box cover-box-sm">
+                {{if .Shelved.CoverURL}}
+                  <img src="{{.Shelved.CoverURL}}"
+                       alt="Shelved cover"
+                       class="cover-img"
+                       onload="if (this.naturalWidth > 0) this.closest('.cover-stack').querySelector('.cover-res').textContent = this.naturalWidth + '×' + this.naturalHeight;"
+                       onerror="this.style.display='none'; this.nextElementSibling.style.display='flex'; this.closest('.cover-stack').querySelector('.cover-res').textContent = '';">
+                  <div class="cover-placeholder" style="display:none;">No Cover</div>
+                {{else}}
+                  <div class="cover-placeholder">No Cover</div>
+                {{end}}
+              </div>
+              <div class="cover-res"></div>
+            </div>
+            <div style="font-size:11px;min-width:0;">
+              <div><strong>{{if .Shelved.Title}}{{.Shelved.Title}}{{else}}<em>(no title)</em>{{end}}</strong></div>
+              {{if .Shelved.Author}}<div class="muted">{{.Shelved.Author}}</div>{{end}}
+              <div style="margin-top:4px;">{{.Shelved.FormatCodec}} · <strong>{{.Shelved.AudioDisplay}}</strong> · {{.Shelved.DurationDisplay}} · {{.Shelved.SizeDisplay}}</div>
+              <div class="muted">{{.Shelved.TrackSummary}}{{if .Shelved.ChapterSummary}} · {{.Shelved.ChapterSummary}} ch{{end}}</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="compare-cover-col">
+          <div class="compare-col-title">
+            {{.Archived.Heading}}
+            <span class="badge {{.Archived.BadgeClass}}" style="margin-left:6px;">{{.Archived.BadgeLabel}}</span>
+          </div>
+          <div style="display:flex;gap:12px;align-items:flex-start;">
+            <div class="cover-stack">
+              <div class="cover-box cover-box-sm">
+                {{if .Archived.CoverURL}}
+                  <img src="{{.Archived.CoverURL}}"
+                       alt="Archived cover"
+                       class="cover-img"
+                       onload="if (this.naturalWidth > 0) this.closest('.cover-stack').querySelector('.cover-res').textContent = this.naturalWidth + '×' + this.naturalHeight;"
+                       onerror="this.style.display='none'; this.nextElementSibling.style.display='flex'; this.closest('.cover-stack').querySelector('.cover-res').textContent = '';">
+                  <div class="cover-placeholder" style="display:none;">No Cover</div>
+                {{else}}
+                  <div class="cover-placeholder">No Cover</div>
+                {{end}}
+              </div>
+              <div class="cover-res"></div>
+            </div>
+            <div style="font-size:11px;min-width:0;">
+              <div><strong>{{if .Archived.Title}}{{.Archived.Title}}{{else}}<em>(no title)</em>{{end}}</strong></div>
+              {{if .Archived.Author}}<div class="muted">{{.Archived.Author}}</div>{{end}}
+              <div style="margin-top:4px;">{{.Archived.FormatCodec}} · <strong>{{.Archived.AudioDisplay}}</strong> · {{.Archived.DurationDisplay}} · {{.Archived.SizeDisplay}}</div>
+              <div class="muted">{{.Archived.TrackSummary}}{{if .Archived.ChapterSummary}} · {{.Archived.ChapterSummary}}{{end}}</div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <table class="diff-table" style="margin-top: 10px;">
+        <thead>
+          <tr>
+            <th style="width: 120px;">Field</th>
+            <th style="width: 44%;">Shelved Library Copy</th>
+            <th>Archived Original</th>
+          </tr>
+        </thead>
+        <tbody>
+          {{range .Rows}}
+          <tr class="{{if .Changed}}diff-changed{{end}}">
+            <td><strong>{{.Label}}</strong></td>
+            <td class="{{if .Changed}}diff-new{{else}}muted{{end}}" style="word-break:break-word;">
+              {{if eq .Label "Description"}}
+                <div class="comment-current">{{if .Left}}{{.Left}}{{else}}<em>(empty)</em>{{end}}</div>
+              {{else}}
+                {{if .Left}}{{.Left}}{{else}}<em>(empty)</em>{{end}}
+              {{end}}
+            </td>
+            <td class="{{if .Changed}}diff-old{{else}}muted{{end}}" style="word-break:break-word;">
+              {{if eq .Label "Description"}}
+                <div class="comment-current">{{if .Right}}{{.Right}}{{else}}<em>(empty)</em>{{end}}</div>
+              {{else}}
+                {{if .Right}}{{.Right}}{{else}}<em>(empty)</em>{{end}}
+              {{end}}
+            </td>
+          </tr>
+          {{end}}
+        </tbody>
+      </table>
+
+      <div class="modal-footer">
+        <button type="button" class="btn" onclick="forgeCloseModal()">Close</button>
+        <div style="display:flex;gap:8px;align-items:center;">
+          {{if .CanPlay}}
+            <button type="button"
+                    class="btn btn-play"
+                    onclick="openPlayer('{{.ForgeID}}')">▶ Play Shelved</button>
+          {{end}}
+          <button type="button"
+                  class="btn {{if .Reviewed}}btn-ok{{end}}"
+                  hx-post="/ui/archive/{{.EntryID}}/reviewed"
+                  hx-target="#modal-root"
+                  hx-swap="innerHTML">{{if .Reviewed}}✓ Reviewed (Unmark){{else}}○ Mark Reviewed{{end}}</button>
+          <button type="button"
+                  class="btn btn-danger"
+                  hx-post="/ui/archive/{{.EntryID}}/delete"
+                  hx-target="#modal-root"
+                  hx-swap="innerHTML"
+                  hx-confirm="{{.DeleteConfirm}}">Delete Copy in archive_dir</button>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+{{end}}

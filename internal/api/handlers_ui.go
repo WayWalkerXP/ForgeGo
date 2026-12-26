@@ -31,6 +31,7 @@ type navCounts struct {
 	TotalBooks       int
 	PendingProposals int
 	ActiveJobs       int
+	ArchivedItems    int
 }
 
 type bookRowVM struct {
@@ -262,9 +263,13 @@ type pageVM struct {
 	Proposals         []proposalItemVM
 	ResolvedProposals int
 	SelectedProposal  *proposalDetailVM
-	Jobs             []jobRowVM
-	Operations       []operationRowVM
-	Settings         SettingsResponse
+	Jobs                 []jobRowVM
+	Operations           []operationRowVM
+	ArchiveRows          []archiveRowVM
+	ArchiveReviewed      archiveReviewedActionVM
+	ArchiveDirConfigured bool
+	ArchiveDirPath       string
+	Settings             SettingsResponse
 	Prompt           store.PromptRevision
 	PromptHistory    []store.PromptRevision
 }
@@ -308,6 +313,7 @@ func (s *Server) loadNavCounts(ctx context.Context) navCounts {
 		TotalBooks:       total,
 		PendingProposals: len(pending),
 		ActiveJobs:       len(running) + len(queued),
+		ArchivedItems:    s.pipeline.CountArchiveEntries(),
 	}
 }
 
@@ -1246,6 +1252,7 @@ func writeNavPillsOOB(out *bytes.Buffer, counts navCounts) {
 	} else {
 		out.WriteString(`<span id="nav-pill-jobs" class="pill pill-ok" style="display:none;" hx-swap-oob="outerHTML">0</span>`)
 	}
+	fmt.Fprintf(out, `<span id="nav-pill-archive" class="pill" hx-swap-oob="outerHTML">%d</span>`, counts.ArchivedItems)
 }
 
 func countResolvedProposalItems(items []proposalItemVM) int {

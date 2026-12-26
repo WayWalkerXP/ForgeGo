@@ -2,6 +2,8 @@ package store
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -99,4 +101,26 @@ func (s *Store) DeleteArtifact(ctx context.Context, id int64) error {
 		return fmt.Errorf("artifact %d: %w", id, ErrNotFound)
 	}
 	return nil
+}
+
+// FindBookIDByArtifactHash returns the most recent book forge_id associated with
+// a matching partial SHA-256 hash in book_artifacts, or ErrNotFound.
+func (s *Store) FindBookIDByArtifactHash(ctx context.Context, sha256Partial string) (string, error) {
+	sha256Partial = strings.TrimSpace(sha256Partial)
+	if sha256Partial == "" {
+		return "", ErrNotFound
+	}
+	var forgeID string
+	err := s.readDB.QueryRowContext(
+		ctx,
+		`SELECT forge_id FROM book_artifacts WHERE sha256_partial = ? ORDER BY id DESC LIMIT 1`,
+		sha256Partial,
+	).Scan(&forgeID)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return "", ErrNotFound
+		}
+		return "", fmt.Errorf("finding book by artifact hash: %w", err)
+	}
+	return forgeID, nil
 }

@@ -113,6 +113,24 @@ func (s *Store) ListRecentOperations(ctx context.Context, limit int) ([]Operatio
 	return scanOperations(rows)
 }
 
+// ListActiveOperationsByType returns non-reverted operations of a given type, newest first.
+func (s *Store) ListActiveOperationsByType(ctx context.Context, opType OperationType) ([]Operation, error) {
+	if !opType.Valid() {
+		return nil, fmt.Errorf("%w: unknown operation type %q", ErrInvalidInput, opType)
+	}
+	rows, err := s.readDB.QueryContext(
+		ctx,
+		`SELECT `+operationColumns+` FROM operations_log WHERE operation = ? AND reverted_at IS NULL ORDER BY id DESC`,
+		string(opType),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("listing active %s operations: %w", opType, err)
+	}
+	defer rows.Close()
+
+	return scanOperations(rows)
+}
+
 // MarkOperationReverted stamps reverted_at on an existing operation.
 func (s *Store) MarkOperationReverted(ctx context.Context, id int64, revertedAt time.Time) error {
 	if revertedAt.IsZero() {
