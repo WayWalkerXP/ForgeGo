@@ -179,25 +179,27 @@ func (s ProposalStatus) Valid() bool {
 
 // AIProposal stores a structured metadata proposal produced by an AI adapter.
 type AIProposal struct {
-	ID            int64
-	ForgeID       string
-	Status        ProposalStatus
-	Confidence    float64
-	Provider      string
-	Model         string
-	PromptVersion string
-	ProposedJSON  string
-	DiffSummary   string
-	CreatedAt     time.Time
-	ResolvedAt    *time.Time
+	ID             int64
+	ForgeID        string
+	Status         ProposalStatus
+	Confidence     float64
+	Provider       string
+	Model          string
+	PromptVersion  string
+	ProposedJSON   string
+	DiffSummary    string
+	CreatedAt      time.Time
+	ResolvedAt     *time.Time
+	AcknowledgedAt *time.Time
 }
 
 // ProposalFilter narrows results returned by ListProposals.
 type ProposalFilter struct {
-	ForgeID string
-	Status  ProposalStatus
-	Limit   int
-	Offset  int
+	ForgeID            string
+	Status             ProposalStatus
+	UnacknowledgedOnly bool
+	Limit              int
+	Offset             int
 }
 
 // JobType identifies the kind of background job executed by the worker pool.

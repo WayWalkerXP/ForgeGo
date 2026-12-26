@@ -87,3 +87,119 @@ func TestStore_ProposalsCRUD(t *testing.T) {
 		t.Fatalf("out-of-range confidence err = %v, want ErrInvalidInput", err)
 	}
 }
+
+func TestStore_AcknowledgeProposals(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	st := openTestStore(t)
+
+	book, err := st.CreateBook(ctx, store.Book{
+		ForgeID:      "01940000-0000-7000-8000-000000000002",
+		RelativePath: "incoming/ack.m4b",
+	})
+	if err != nil {
+		t.Fatalf("CreateBook: %v", err)
+	}
+
+	pPending1, err := st.CreateProposal(ctx, store.AIProposal{
+		ForgeID:    book.ForgeID,
+		Status:     store.ProposalPending,
+		Confidence: 0.75,
+		Provider:   "local",
+		Model:      "m",
+	})
+	if err != nil {
+		t.Fatalf("CreateProposal pending 1: %v", err)
+	}
+	pPending2, err := st.CreateProposal(ctx, store.AIProposal{
+		ForgeID:    book.ForgeID,
+		Status:     store.ProposalPending,
+		Confidence: 0.80,
+		Provider:   "local",
+		Model:      "m",
+	})
+	if err != nil {
+		t.Fatalf("CreateProposal pending 2: %v", err)
+	}
+	pAuto, err := st.CreateProposal(ctx, store.AIProposal{
+		ForgeID:    book.ForgeID,
+		Status:     store.ProposalAutoApplied,
+		Confidence: 0.95,
+		Provider:   "local",
+		Model:      "m",
+	})
+	if err != nil {
+		t.Fatalf("CreateProposal auto: %v", err)
+	}
+	pApproved, err := st.CreateProposal(ctx, store.AIProposal{
+		ForgeID:    book.ForgeID,
+		Status:     store.ProposalApproved,
+		Confidence: 0.90,
+		Provider:   "local",
+		Model:      "m",
+	})
+	if err != nil {
+		t.Fatalf("CreateProposal approved: %v", err)
+	}
+
+	// Acknowledge single auto_applied proposal: keeps status and hides from inbox filter.
+	ackedAuto, err := st.AcknowledgeProposal(ctx, pAuto.ID)
+	if err != nil {
+		t.Fatalf("AcknowledgeProposal auto: %v", err)
+	}
+	if ackedAuto.Status != store.ProposalAutoApplied || ackedAuto.AcknowledgedAt == nil {
+		t.Fatalf("unexpected acknowledged auto proposal: %+v", ackedAuto)
+	}
+
+	// Acknowledge single pending proposal: transitions to rejected and clears pending status.
+	ackedPending, err := st.AcknowledgeProposal(ctx, pPending1.ID)
+	if err != nil {
+		t.Fatalf("AcknowledgeProposal pending: %v", err)
+	}
+	if ackedPending.Status != store.ProposalRejected || ackedPending.ResolvedAt == nil || ackedPending.AcknowledgedAt == nil {
+		t.Fatalf("unexpected acknowledged pending proposal: %+v", ackedPending)
+	}
+
+	inbox, err := st.ListProposals(ctx, store.ProposalFilter{UnacknowledgedOnly: true})
+	if err != nil {
+		t.Fatalf("ListProposals inbox: %v", err)
+	}
+	if len(inbox) != 2 {
+		t.Fatalf("inbox len = %d, want 2 (pApproved, pPending2)", len(inbox))
+	}
+
+	// AcknowledgeResolvedProposals clears pApproved while keeping pPending2 intact.
+	cleared, err := st.AcknowledgeResolvedProposals(ctx)
+	if err != nil {
+		t.Fatalf("AcknowledgeResolvedProposals: %v", err)
+	}
+	if cleared != 1 {
+		t.Fatalf("cleared = %d, want 1 (pApproved)", cleared)
+	}
+
+	inboxAfter, err := st.ListProposals(ctx, store.ProposalFilter{UnacknowledgedOnly: true})
+	if err != nil {
+		t.Fatalf("ListProposals inbox after clear: %v", err)
+	}
+	if len(inboxAfter) != 1 || inboxAfter[0].ID != pPending2.ID {
+		t.Fatalf("inboxAfter = %+v, want [pPending2]", inboxAfter)
+	}
+
+	// Full history (UnacknowledgedOnly: false) still retains all 4 rows.
+	all, err := st.ListProposals(ctx, store.ProposalFilter{ForgeID: book.ForgeID})
+	if err != nil {
+		t.Fatalf("ListProposals all: %v", err)
+	}
+	if len(all) != 4 {
+		t.Fatalf("all len = %d, want 4", len(all))
+	}
+	if _, err := st.GetProposal(ctx, pApproved.ID); err != nil {
+		t.Fatalf("GetProposal approved: %v", err)
+	}
+
+	// Nonexistent proposal returns ErrNotFound.
+	if _, err := st.AcknowledgeProposal(ctx, 999999); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("AcknowledgeProposal missing err = %v, want ErrNotFound", err)
+	}
+}

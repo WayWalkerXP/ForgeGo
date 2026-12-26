@@ -1,7 +1,7 @@
 {{define "jobs_rows"}}
 {{if not .}}
 <tr>
-  <td colspan="9" class="empty-state">No jobs recorded yet.</td>
+  <td colspan="11" class="empty-state">No jobs recorded yet.</td>
 </tr>
 {{else}}
 {{range .}}
@@ -24,14 +24,24 @@
       <span class="muted">—</span>
     {{end}}
   </td>
-  <td style="color: var(--red);" title="{{.ErrorText}}">{{.ErrorText}}</td>
   <td class="muted">{{.StartedDisplay}}</td>
+  <td class="muted">{{.EndedDisplay}}</td>
+  <td class="muted" style="text-align: right;">{{.DurationDisplay}}</td>
+  <td>
+    {{if .ErrorText}}
+      <span style="color: var(--red);" title="{{.ErrorText}}">{{.ErrorText}}</span>
+    {{else}}
+      <span class="muted">—</span>
+    {{end}}
+  </td>
   <td style="text-align: right;">
     {{if or (eq .Status "queued") (eq .Status "running")}}
       <button class="btn btn-xs btn-danger"
               hx-post="/ui/jobs/{{.ID}}/cancel"
               hx-target="#toast-area"
               hx-swap="innerHTML">Cancel</button>
+    {{else}}
+      <span class="muted">—</span>
     {{end}}
   </td>
 </tr>

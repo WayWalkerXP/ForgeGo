@@ -37,6 +37,13 @@
         }
         const html = await resp.text();
         pipWin.document.title = "Forge Player";
+        if (!pipWin.document.head.querySelector('link[rel="icon"]')) {
+          const icon = pipWin.document.createElement("link");
+          icon.rel = "icon";
+          icon.type = "image/svg+xml";
+          icon.href = "/static/favicon.svg";
+          pipWin.document.head.appendChild(icon);
+        }
         pipWin.document.body.style.margin = "0";
         pipWin.document.body.style.background = "#1d2021";
         pipWin.document.body.innerHTML = html;
@@ -376,7 +383,8 @@
         if (idx < 0) idx = 0;
         inboxItems.forEach((el) => el.classList.remove("active"));
         inboxItems[idx].classList.add("active");
-        inboxItems[idx].click();
+        const target = inboxItems[idx].querySelector(".inbox-item-main") || inboxItems[idx];
+        target.click();
         inboxItems[idx].scrollIntoView({ block: "nearest" });
         return;
       }
@@ -395,7 +403,7 @@
       return;
     }
 
-    // Review inbox action shortcuts: a (approve), r (reject), u (revert).
+    // Review inbox action shortcuts: a (approve), r (reject), u (revert), d (acknowledge).
     if (e.key === "a") {
       const btn = document.getElementById("btn-approve-proposal");
       if (btn) { e.preventDefault(); btn.click(); }
@@ -404,6 +412,9 @@
       if (btn) { e.preventDefault(); btn.click(); }
     } else if (e.key === "u") {
       const btn = document.getElementById("btn-revert-proposal");
+      if (btn) { e.preventDefault(); btn.click(); }
+    } else if (e.key === "d") {
+      const btn = document.getElementById("btn-acknowledge-proposal");
       if (btn) { e.preventDefault(); btn.click(); }
     }
   });

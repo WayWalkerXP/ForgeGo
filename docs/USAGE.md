@@ -83,9 +83,9 @@ The Web UI is served at `http://<host>:<port>/` with a **Gruvbox Dark** default 
    - Instant filter/search via HTMX without page reloads.
    - Shortcuts: `/` focuses search; `j` / `k` moves row selection.
 2. **Review Inbox (`/review`):**
-   - Split-pane view: pending and auto-applied proposals on the left with confidence color coding (green `>= 90%`, yellow `70–89%`, red `< 70%`).
-   - Right pane shows reasoning, prompt version, side-by-side **Current vs. Editable Proposed** field diffs, and action buttons.
-   - Shortcuts: `j` / `k` next/previous proposal, `a` Approve & Apply (including any inline edits you typed), `r` Reject, `u` Revert an applied proposal.
+   - Split-pane view: unacknowledged pending and auto-applied proposals on the left with confidence color coding (green `>= 90%`, yellow `70–89%`, red `< 70%`), per-item **`✕`** dismiss buttons, and a **`Clear Resolved`** toolbar button to clear all resolved (`auto_applied`, `approved`, `rejected`, `reverted`) items in one click without deleting audit history.
+   - Right pane shows reasoning, prompt version, side-by-side **Current vs. Editable Proposed** field diffs, and action buttons (including **Acknowledge & Clear** for resolved items).
+   - Shortcuts: `j` / `k` next/previous proposal, `a` Approve & Apply (including any inline edits you typed), `r` Reject, `u` Revert an applied proposal, `d` Acknowledge & Clear.
 3. **Jobs & History (`/jobs`):**
    - **Live Job Queue:** Real-time SSE progress bars (`queued`/`running`/`done`/`failed`/`cancelled`) with **Cancel** buttons.
    - **Operations History:** Audit trail of every `tag_write`, `move`, `convert`, `ai_apply`, and `revert` operation with one-click **Revert**.

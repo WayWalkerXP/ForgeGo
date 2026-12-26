@@ -149,6 +149,34 @@ func (c *Client) RejectProposal(ctx context.Context, proposalID int64) error {
 	return c.doJSON(ctx, http.MethodPost, path, nil, nil)
 }
 
+// ListInboxProposals fetches unacknowledged AI proposals for the active Review Inbox.
+func (c *Client) ListInboxProposals(ctx context.Context) ([]store.AIProposal, error) {
+	var envelope struct {
+		Proposals []store.AIProposal `json:"proposals"`
+	}
+	if err := c.doJSON(ctx, http.MethodGet, "/api/proposals?unacknowledged=true", nil, &envelope); err != nil {
+		return nil, err
+	}
+	return envelope.Proposals, nil
+}
+
+// AcknowledgeProposal acknowledges and clears a single proposal from the Review Inbox.
+func (c *Client) AcknowledgeProposal(ctx context.Context, proposalID int64) error {
+	path := fmt.Sprintf("/api/proposals/%d/acknowledge", proposalID)
+	return c.doJSON(ctx, http.MethodPost, path, nil, nil)
+}
+
+// AcknowledgeResolvedProposals clears all non-pending resolved proposals from the Review Inbox.
+func (c *Client) AcknowledgeResolvedProposals(ctx context.Context) (int64, error) {
+	var envelope struct {
+		Acknowledged int64 `json:"acknowledged"`
+	}
+	if err := c.doJSON(ctx, http.MethodPost, "/api/proposals/acknowledge-resolved", nil, &envelope); err != nil {
+		return 0, err
+	}
+	return envelope.Acknowledged, nil
+}
+
 // ListJobs fetches queued, running, and recent jobs.
 func (c *Client) ListJobs(ctx context.Context, status store.JobStatus) ([]store.Job, error) {
 	path := "/api/jobs"

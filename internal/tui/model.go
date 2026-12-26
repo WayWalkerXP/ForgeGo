@@ -353,6 +353,13 @@ func (m Model) handleReviewKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				return m, m.revertOperationCmd(opID)
 			}
 		}
+	case "d":
+		if m.proposalIdx >= 0 && m.proposalIdx < len(m.proposals) {
+			p := m.proposals[m.proposalIdx]
+			return m, m.acknowledgeProposalCmd(p.ID)
+		}
+	case "D":
+		return m, m.acknowledgeResolvedProposalsCmd()
 	}
 	return m, nil
 }
@@ -484,7 +491,7 @@ func (m Model) fetchSnapshotCmd() tea.Cmd {
 		if err != nil {
 			return snapshotMsg{err: err}
 		}
-		proposals, err := m.client.ListProposals(m.ctx, "", "")
+		proposals, err := m.client.ListInboxProposals(m.ctx)
 		if err != nil {
 			return snapshotMsg{err: err}
 		}
@@ -588,6 +595,25 @@ func (m Model) rejectProposalCmd(id int64) tea.Cmd {
 			return actionResultMsg{err: err}
 		}
 		return actionResultMsg{message: fmt.Sprintf("Rejected proposal #%d", id)}
+	}
+}
+
+func (m Model) acknowledgeProposalCmd(id int64) tea.Cmd {
+	return func() tea.Msg {
+		if err := m.client.AcknowledgeProposal(m.ctx, id); err != nil {
+			return actionResultMsg{err: err}
+		}
+		return actionResultMsg{message: fmt.Sprintf("Acknowledged proposal #%d", id)}
+	}
+}
+
+func (m Model) acknowledgeResolvedProposalsCmd() tea.Cmd {
+	return func() tea.Msg {
+		n, err := m.client.AcknowledgeResolvedProposals(m.ctx)
+		if err != nil {
+			return actionResultMsg{err: err}
+		}
+		return actionResultMsg{message: fmt.Sprintf("Cleared %d resolved proposal(s)", n)}
 	}
 }
 

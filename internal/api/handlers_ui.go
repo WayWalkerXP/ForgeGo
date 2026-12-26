@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/waywalkerxp/forgego/internal/ai"
 	"github.com/waywalkerxp/forgego/internal/audible"
@@ -227,6 +229,8 @@ type jobRowVM struct {
 	BookLabel       string
 	ErrorText       string
 	StartedDisplay  string
+	EndedDisplay    string
+	DurationDisplay string
 }
 
 type operationRowVM struct {
@@ -255,8 +259,9 @@ type pageVM struct {
 	ShownCount       int
 	TotalTabCount    int
 	CountSummary     string
-	Proposals        []proposalItemVM
-	SelectedProposal *proposalDetailVM
+	Proposals         []proposalItemVM
+	ResolvedProposals int
+	SelectedProposal  *proposalDetailVM
 	Jobs             []jobRowVM
 	Operations       []operationRowVM
 	Settings         SettingsResponse
@@ -816,14 +821,10 @@ func (s *Server) handleDeleteBookFileUI(w http.ResponseWriter, r *http.Request) 
 		msg = fmt.Sprintf("Permanently deleted folder for %q", name)
 	}
 
-	_, _ = fmt.Fprintf(w,
-		`<div id="toast-area" hx-swap-oob="innerHTML"><div class="notice notice-ok">%s</div></div>`+
-			`<span id="nav-pill-incoming" hx-swap-oob="innerHTML">%d</span>`+
-			`<span id="nav-pill-library" hx-swap-oob="innerHTML">%d</span>`,
-		template.HTMLEscapeString(msg),
-		counts.IncomingBooks,
-		counts.LibraryBooks,
-	)
+	var out bytes.Buffer
+	fmt.Fprintf(&out, `<div id="toast-area" hx-swap-oob="innerHTML"><div class="notice notice-ok">%s</div></div>`, template.HTMLEscapeString(msg))
+	writeNavPillsOOB(&out, counts)
+	_, _ = w.Write(out.Bytes())
 }
 
 func (s *Server) handleDuplicateModalUI(w http.ResponseWriter, r *http.Request) {
@@ -985,16 +986,18 @@ func (s *Server) handleReviewPage(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	s.renderTemplate(w, "layout", pageVM{
-		Title:            "Review Inbox",
-		ActiveTab:        "review",
-		Counts:           s.loadNavCounts(r.Context()),
-		Proposals:        items,
-		SelectedProposal: selected,
+		Title:             "Review Inbox",
+		ActiveTab:         "review",
+		Counts:            s.loadNavCounts(r.Context()),
+		Proposals:         items,
+		ResolvedProposals: countResolvedProposalItems(items),
+		SelectedProposal:  selected,
 	})
 }
 
 func (s *Server) handleProposalListUI(w http.ResponseWriter, r *http.Request) {
-	s.renderTemplate(w, "proposal_list", s.queryProposalItems(r.Context(), 0))
+	activeID, _ := strconv.ParseInt(strings.TrimSpace(r.URL.Query().Get("active_id")), 10, 64)
+	s.renderTemplate(w, "proposal_list", s.queryProposalItems(r.Context(), activeID))
 }
 
 func (s *Server) handleProposalDetailUI(w http.ResponseWriter, r *http.Request) {
@@ -1027,12 +1030,12 @@ func (s *Server) handleApproveProposalUI(w http.ResponseWriter, r *http.Request)
 		s.renderNotice(w, true, "Approve failed: "+err.Error())
 		return
 	}
-	det, err := s.loadProposalDetail(r.Context(), id)
-	if err != nil {
-		s.renderNotice(w, false, fmt.Sprintf("Proposal #%d approved and applied", id))
-		return
+	items := s.queryProposalItems(r.Context(), id)
+	var selected *proposalDetailVM
+	if det, err := s.loadProposalDetail(r.Context(), id); err == nil {
+		selected = &det
 	}
-	s.renderTemplate(w, "proposal_detail", det)
+	s.renderReviewWorkspaceUpdate(w, items, selected, s.loadNavCounts(r.Context()), fmt.Sprintf("Approved and applied proposal #%d", id))
 }
 
 func (s *Server) handleRejectProposalUI(w http.ResponseWriter, r *http.Request) {
@@ -1046,12 +1049,12 @@ func (s *Server) handleRejectProposalUI(w http.ResponseWriter, r *http.Request) 
 		s.renderNotice(w, true, "Reject failed: "+err.Error())
 		return
 	}
-	det, err := s.loadProposalDetail(r.Context(), id)
-	if err != nil {
-		s.renderNotice(w, false, fmt.Sprintf("Proposal #%d rejected", id))
-		return
+	items := s.queryProposalItems(r.Context(), id)
+	var selected *proposalDetailVM
+	if det, err := s.loadProposalDetail(r.Context(), id); err == nil {
+		selected = &det
 	}
-	s.renderTemplate(w, "proposal_detail", det)
+	s.renderReviewWorkspaceUpdate(w, items, selected, s.loadNavCounts(r.Context()), fmt.Sprintf("Rejected proposal #%d", id))
 }
 
 func (s *Server) handleRevertProposalUI(w http.ResponseWriter, r *http.Request) {
@@ -1070,12 +1073,189 @@ func (s *Server) handleRevertProposalUI(w http.ResponseWriter, r *http.Request) 
 		s.renderNotice(w, true, "Revert failed: "+err.Error())
 		return
 	}
-	det, err := s.loadProposalDetail(r.Context(), id)
+	items := s.queryProposalItems(r.Context(), id)
+	var selected *proposalDetailVM
+	if det, err := s.loadProposalDetail(r.Context(), id); err == nil {
+		selected = &det
+	}
+	s.renderReviewWorkspaceUpdate(w, items, selected, s.loadNavCounts(r.Context()), fmt.Sprintf("Reverted proposal #%d", id))
+}
+
+func (s *Server) handleAcknowledgeProposalUI(w http.ResponseWriter, r *http.Request) {
+	id, err := parsePathID(r, "id")
 	if err != nil {
-		s.renderNotice(w, false, fmt.Sprintf("Proposal #%d reverted", id))
+		s.renderNotice(w, true, err.Error())
 		return
 	}
-	s.renderTemplate(w, "proposal_detail", det)
+	_ = r.ParseForm()
+	activeID, _ := strconv.ParseInt(strings.TrimSpace(r.FormValue("active_id")), 10, 64)
+
+	beforeItems := s.queryProposalItems(r.Context(), 0)
+	prevIdx := -1
+	for i, it := range beforeItems {
+		if it.ID == id {
+			prevIdx = i
+			break
+		}
+	}
+
+	if _, err := s.acknowledgeProposal(r.Context(), id); err != nil {
+		s.renderNotice(w, true, "Acknowledge failed: "+err.Error())
+		return
+	}
+
+	afterItems := s.queryProposalItems(r.Context(), 0)
+	var nextActiveID int64
+	if activeID > 0 && activeID != id {
+		for _, it := range afterItems {
+			if it.ID == activeID {
+				nextActiveID = activeID
+				break
+			}
+		}
+	}
+	if nextActiveID == 0 && len(afterItems) > 0 {
+		idx := prevIdx
+		if idx < 0 {
+			idx = 0
+		}
+		if idx >= len(afterItems) {
+			idx = len(afterItems) - 1
+		}
+		nextActiveID = afterItems[idx].ID
+	}
+
+	var selected *proposalDetailVM
+	if nextActiveID > 0 {
+		for i := range afterItems {
+			if afterItems[i].ID == nextActiveID {
+				afterItems[i].Active = true
+				break
+			}
+		}
+		if det, detErr := s.loadProposalDetail(r.Context(), nextActiveID); detErr == nil {
+			selected = &det
+		}
+	}
+
+	s.renderReviewWorkspaceUpdate(w, afterItems, selected, s.loadNavCounts(r.Context()), fmt.Sprintf("Acknowledged proposal #%d", id))
+}
+
+func (s *Server) handleAcknowledgeResolvedProposalsUI(w http.ResponseWriter, r *http.Request) {
+	_ = r.ParseForm()
+	activeID, _ := strconv.ParseInt(strings.TrimSpace(r.FormValue("active_id")), 10, 64)
+
+	cleared, err := s.acknowledgeResolvedProposals(r.Context())
+	if err != nil {
+		s.renderNotice(w, true, "Clear resolved failed: "+err.Error())
+		return
+	}
+
+	afterItems := s.queryProposalItems(r.Context(), 0)
+	var nextActiveID int64
+	if activeID > 0 {
+		for _, it := range afterItems {
+			if it.ID == activeID {
+				nextActiveID = activeID
+				break
+			}
+		}
+	}
+	if nextActiveID == 0 && len(afterItems) > 0 {
+		nextActiveID = afterItems[0].ID
+	}
+
+	var selected *proposalDetailVM
+	if nextActiveID > 0 {
+		for i := range afterItems {
+			if afterItems[i].ID == nextActiveID {
+				afterItems[i].Active = true
+				break
+			}
+		}
+		if det, detErr := s.loadProposalDetail(r.Context(), nextActiveID); detErr == nil {
+			selected = &det
+		}
+	}
+
+	msg := "No resolved proposals to clear"
+	if cleared == 1 {
+		msg = "Cleared 1 resolved proposal from inbox"
+	} else if cleared > 1 {
+		msg = fmt.Sprintf("Cleared %d resolved proposals from inbox", cleared)
+	}
+	s.renderReviewWorkspaceUpdate(w, afterItems, selected, s.loadNavCounts(r.Context()), msg)
+}
+
+func (s *Server) renderReviewWorkspaceUpdate(w http.ResponseWriter, items []proposalItemVM, selected *proposalDetailVM, counts navCounts, toastMsg string) {
+	var out bytes.Buffer
+	if selected != nil {
+		if err := s.templates.ExecuteTemplate(&out, "proposal_detail", selected); err != nil {
+			s.logger.Error("template render failed", "template", "proposal_detail", "err", err)
+			http.Error(w, "template error", http.StatusInternalServerError)
+			return
+		}
+	} else {
+		out.WriteString(`<input type="hidden" id="active-proposal-id" name="active_id" value="">`)
+		out.WriteString(`<div class="empty-state">Select a proposal on the left to inspect its diff and approve, edit, reject, or revert.</div>`)
+	}
+
+	out.WriteString(`<aside id="proposal-list" hx-swap-oob="innerHTML">`)
+	if err := s.templates.ExecuteTemplate(&out, "proposal_list", items); err != nil {
+		s.logger.Error("template render failed", "template", "proposal_list", "err", err)
+		http.Error(w, "template error", http.StatusInternalServerError)
+		return
+	}
+	out.WriteString(`</aside>`)
+
+	out.WriteString(`<div id="review-toolbar-actions" class="toolbar-group" hx-swap-oob="innerHTML">`)
+	if err := s.templates.ExecuteTemplate(&out, "review_toolbar_actions", countResolvedProposalItems(items)); err != nil {
+		s.logger.Error("template render failed", "template", "review_toolbar_actions", "err", err)
+		http.Error(w, "template error", http.StatusInternalServerError)
+		return
+	}
+	out.WriteString(`</div>`)
+
+	writeNavPillsOOB(&out, counts)
+
+	if toastMsg != "" {
+		fmt.Fprintf(&out, `<div id="toast-area" hx-swap-oob="innerHTML"><div class="notice notice-ok">%s</div></div>`, template.HTMLEscapeString(toastMsg))
+	}
+
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	_, _ = w.Write(out.Bytes())
+}
+
+func (s *Server) handleNavCountsUI(w http.ResponseWriter, r *http.Request) {
+	var out bytes.Buffer
+	writeNavPillsOOB(&out, s.loadNavCounts(r.Context()))
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	_, _ = w.Write(out.Bytes())
+}
+
+func writeNavPillsOOB(out *bytes.Buffer, counts navCounts) {
+	fmt.Fprintf(out, `<span id="nav-pill-incoming" class="pill" hx-swap-oob="outerHTML">%d</span>`, counts.IncomingBooks)
+	fmt.Fprintf(out, `<span id="nav-pill-library" class="pill" hx-swap-oob="outerHTML">%d</span>`, counts.LibraryBooks)
+	if counts.PendingProposals > 0 {
+		fmt.Fprintf(out, `<span id="nav-pill-review" class="pill pill-warn" hx-swap-oob="outerHTML">%d</span>`, counts.PendingProposals)
+	} else {
+		out.WriteString(`<span id="nav-pill-review" class="pill" hx-swap-oob="outerHTML">0</span>`)
+	}
+	if counts.ActiveJobs > 0 {
+		fmt.Fprintf(out, `<span id="nav-pill-jobs" class="pill pill-ok" hx-swap-oob="outerHTML">%d</span>`, counts.ActiveJobs)
+	} else {
+		out.WriteString(`<span id="nav-pill-jobs" class="pill pill-ok" style="display:none;" hx-swap-oob="outerHTML">0</span>`)
+	}
+}
+
+func countResolvedProposalItems(items []proposalItemVM) int {
+	n := 0
+	for _, it := range items {
+		if it.Status != string(store.ProposalPending) {
+			n++
+		}
+	}
+	return n
 }
 
 func (s *Server) handleJobsPage(w http.ResponseWriter, r *http.Request) {
@@ -1450,7 +1630,7 @@ func statusBadgeMeta(status string) (label string, cssClass string) {
 }
 
 func (s *Server) queryProposalItems(ctx context.Context, activeID int64) []proposalItemVM {
-	all, err := s.store.ListProposals(ctx, store.ProposalFilter{Limit: 100})
+	all, err := s.store.ListProposals(ctx, store.ProposalFilter{UnacknowledgedOnly: true, Limit: 100})
 	if err != nil {
 		return nil
 	}
@@ -1602,6 +1782,17 @@ func (s *Server) queryJobRows(ctx context.Context) []jobRowVM {
 		if j.StartedAt != nil {
 			started = j.StartedAt.UTC().Format("2006-01-02 15:04:05")
 		}
+		ended := "—"
+		if j.FinishedAt != nil {
+			ended = j.FinishedAt.UTC().Format("2006-01-02 15:04:05")
+		}
+		duration := "—"
+		switch {
+		case j.StartedAt != nil && j.FinishedAt != nil:
+			duration = formatJobDuration(j.FinishedAt.Sub(*j.StartedAt))
+		case j.StartedAt != nil && j.Status == store.JobStatusRunning:
+			duration = formatJobDuration(time.Since(*j.StartedAt))
+		}
 		rows = append(rows, jobRowVM{
 			ID:              j.ID,
 			Type:            string(j.Type),
@@ -1615,6 +1806,8 @@ func (s *Server) queryJobRows(ctx context.Context) []jobRowVM {
 			BookLabel:       bookLbl,
 			ErrorText:       errText,
 			StartedDisplay:  started,
+			EndedDisplay:    ended,
+			DurationDisplay: duration,
 		})
 	}
 	return rows
@@ -1721,6 +1914,26 @@ func formatDuration(sec float64) string {
 		return fmt.Sprintf("%dh%02dm", h, m)
 	}
 	return fmt.Sprintf("%dm%02ds", m, total%60)
+}
+
+func formatJobDuration(d time.Duration) string {
+	if d < 0 {
+		d = 0
+	}
+	if d < time.Second {
+		return "<1s"
+	}
+	total := int(d.Round(time.Second) / time.Second)
+	h := total / 3600
+	m := (total % 3600) / 60
+	s := total % 60
+	if h > 0 {
+		return fmt.Sprintf("%dh%02dm%02ds", h, m, s)
+	}
+	if m > 0 {
+		return fmt.Sprintf("%dm%02ds", m, s)
+	}
+	return fmt.Sprintf("%ds", s)
 }
 
 func formatAudioStream(bitrateKbps, channels int) string {

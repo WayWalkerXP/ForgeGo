@@ -17,17 +17,18 @@
 | `internal/secrets/` | OS keyring (`go-keyring`) with encrypted/local file fallback in `state_dir`. |
 | `internal/api/` | `net/http` (Go 1.22+ pattern mux) REST API (`handlers_api.go`), book modal/Audible/duplicate handlers (`handlers_book_edit.go`), HTMX UI pages & fragments (`handlers_ui.go`), settings/prompts (`handlers_settings.go`), SSE (`sse.go`), and HTTP API client used by TUI/CLI (`client.go`). |
 | `internal/tui/` | Bubble Tea client talking to `forge serve` over HTTP + SSE: 4 tabs (`[1] Incoming`, `[2] Library`, `[3] Review`, `[4] Jobs`), `BR/CH` column, `m` toggle ready, `L` sync library. |
-| `web/` | `embed.go`, `static/` (`style.css`, `app.js`, `htmx.min.js`, `sse.js`), `templates/` (`layout.html`, `incoming.html`, `library.html`, `review.html`, `jobs.html`, `settings.html`, and `partials/*.html`). |
+| `web/` | `embed.go`, `static/` (`style.css`, `app.js`, `htmx.min.js`, `sse.js`, `favicon.svg`, `favicon-32x32.png`, `apple-touch-icon.png`, `favicon.ico`), `templates/` (`layout.html`, `incoming.html`, `library.html`, `review.html`, `jobs.html`, `settings.html`, and `partials/*.html`). |
 
 ## SQLite Schema & Migrations (`internal/store/migrations/`)
 
-Current schema version: **v5**.
+Current schema version: **v6**.
 
 1. `0001_initial.sql`: `books`, `book_artifacts`, `operations_log`, `ai_proposals`, `jobs`, `conflicts`.
 2. `0002_audible_and_prompts.sql`: `audible_cache`, `prompt_versions`.
 3. `0003_incoming_library_workflow.sql`: `missing` disposition, `library_sync` job type, extended metadata (`subtitle`, `genre`, `publisher`, `language`, `comment`), run gating (`include_in_run`, `match_confidence`, `runtime_warning`), fast sync (`tag_stamped`, `file_size`, `file_mtime`), cover staging (`cover_url`, `use_audible_cover`).
 4. `0004_audio_stream_info.sql`: `bitrate_kbps`, `channels` on `books`.
 5. `0005_duplicate_link.sql`: `duplicate_of` column + index on `books`.
+6. `0006_proposal_acknowledged.sql`: `acknowledged_at` column + inbox index on `ai_proposals`.
 
 ### Book Dispositions (`store.Disposition`)
 
@@ -50,22 +51,22 @@ Current schema version: **v5**.
 ## HTTP, API & HTMX Surface (`internal/api/server.go`)
 
 - **Web UI pages**:
-  - `GET /` (Incoming), `GET /library`, `GET /review`, `GET /jobs`, `GET /settings`
+  - `GET /` (Incoming), `GET /library`, `GET /review`, `GET /jobs`, `GET /settings`, `GET /favicon.ico`
 - **REST API**:
   - `GET /api/health`, `GET /api/events` (SSE)
   - `GET /api/books`, `GET /api/books/{id}`, `GET /api/books/{id}/cover`, `GET /api/audio/{id}`
   - `PUT /api/books/{id}/metadata`, `POST /api/books/{id}/ready`
   - `POST /api/books/{id}/audible/search`, `POST /api/books/{id}/duplicate/resolve`
   - `POST /api/books/{id}/clean`, `DELETE /api/books/{id}`
-  - `GET /api/proposals`, `GET /api/proposals/{id}`, `POST /api/proposals/{id}/{approve,reject}`
+  - `GET /api/proposals`, `GET /api/proposals/{id}`, `POST /api/proposals/{id}/{approve,reject,acknowledge}`, `POST /api/proposals/acknowledge-resolved`
   - `GET /api/jobs`, `POST /api/jobs/{id}/cancel`
   - `POST /api/pipeline/{scan,run}`, `POST /api/library/sync`
   - `GET /api/operations`, `POST /api/operations/{id}/revert`
   - `GET/PUT /api/settings`, `POST /api/settings/models`, `GET/POST /api/prompts`
 - **HTMX fragments**:
-  - `/ui/incoming/table`, `/ui/books/table`, `/ui/player/{id}`
+  - `/ui/nav/counts`, `/ui/incoming/table`, `/ui/books/table`, `/ui/player/{id}`
   - `/ui/books/{id}/{modal,metadata,ready,audible/search,audible/compare,duplicate,duplicate/resolve,clean,delete,delete-confirm,delete-file}`
-  - `/ui/proposals/{list,{id},{id}/approve,{id}/reject,{id}/revert}`
+  - `/ui/proposals/{list,acknowledge-resolved,{id},{id}/approve,{id}/reject,{id}/revert,{id}/acknowledge}`
   - `/ui/jobs/{table,{id}/cancel}`, `/ui/operations/{table,{id}/revert}`
   - `/ui/settings/{save,clear-key,models,prompt}`
   - `/ui/actions/{scan,run,library-sync}`
@@ -76,8 +77,9 @@ Current schema version: **v5**.
   `Fmt` and `Duration` (taking width from `Series`).
 - Column headers are clickable to sort ascending/descending across the full
   SQLite dataset.
-- Jobs table shows separate **Job Progress** (overall batch `%` + `(done/total)`)
-  and **Current Book** (resets per book + active title) columns.
+- Jobs table shows separate **Job Progress** (overall batch `%` + `(done/total)`),
+  **Current Book** (resets per book + active title), **Started**, **End**,
+  **Duration**, **Error**, and **Action** (`Cancel` while queued/running) columns.
 
 ## Known Backlog / Deferred Items
 
