@@ -98,6 +98,13 @@ type bookModalVM struct {
 	AudibleEnabled  bool
 }
 
+type playerVM struct {
+	ID       string
+	Title    string
+	Author   string
+	Filename string
+}
+
 type audibleCandidateVM struct {
 	Index           int
 	Product         audible.Product
@@ -350,6 +357,25 @@ func (s *Server) handleBooksTableUI(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("HX-Trigger", string(trig))
 	}
 	s.renderTemplate(w, "books_rows", rows)
+}
+
+func (s *Server) handlePlayerUI(w http.ResponseWriter, r *http.Request) {
+	forgeID := strings.TrimSpace(r.PathValue("id"))
+	book, err := s.store.GetBook(r.Context(), forgeID)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	filename := filepath.Base(book.RelativePath)
+	if audioPath, audioErr := s.resolveBookAudioFile(book); audioErr == nil {
+		filename = filepath.Base(audioPath)
+	}
+	s.renderTemplate(w, "player", playerVM{
+		ID:       book.ForgeID,
+		Title:    bookDisplayName(book),
+		Author:   strings.TrimSpace(book.Author),
+		Filename: filename,
+	})
 }
 
 func (s *Server) handleBookModalUI(w http.ResponseWriter, r *http.Request) {

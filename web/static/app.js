@@ -18,6 +18,58 @@
     applyRowSelection(forgeId, false);
   };
 
+  window.openPlayer = async function (bookId) {
+    if (!bookId) return;
+    const playerUrl = "/ui/player/" + encodeURIComponent(bookId);
+
+    if ("documentPictureInPicture" in window) {
+      try {
+        let pipWin = window.documentPictureInPicture.window;
+        if (!pipWin || pipWin.closed) {
+          pipWin = await window.documentPictureInPicture.requestWindow({
+            width: 380,
+            height: 170,
+          });
+        }
+        const resp = await fetch(playerUrl);
+        if (!resp.ok) {
+          throw new Error("Failed to load player (" + resp.status + ")");
+        }
+        const html = await resp.text();
+        pipWin.document.title = "Forge Player";
+        pipWin.document.body.style.margin = "0";
+        pipWin.document.body.style.background = "#1d2021";
+        pipWin.document.body.innerHTML = html;
+        const fallback = document.getElementById("mini-player");
+        if (fallback && fallback.innerHTML.trim() !== "") {
+          const prevAudio = fallback.querySelector("audio");
+          if (prevAudio) {
+            prevAudio.pause();
+            prevAudio.removeAttribute("src");
+            prevAudio.load();
+          }
+          fallback.innerHTML = "";
+        }
+        return;
+      } catch (_err) {
+        // Fall back to in-tab mini-player when PiP is unavailable, non-HTTPS, or denied.
+      }
+    }
+
+    if (window.htmx && typeof window.htmx.ajax === "function") {
+      window.htmx.ajax("GET", playerUrl, {
+        target: "#mini-player",
+        swap: "innerHTML",
+      });
+    } else {
+      const resp = await fetch(playerUrl);
+      if (resp.ok) {
+        const mp = document.getElementById("mini-player");
+        if (mp) mp.innerHTML = await resp.text();
+      }
+    }
+  };
+
   window.forgeCloseModal = function () {
     if (modalBusy) return;
     const modalRoot = document.getElementById("modal-root");

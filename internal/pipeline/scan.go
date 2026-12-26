@@ -133,7 +133,7 @@ func Scan(root string) (ScanResult, error) {
 	for _, dir := range dirs {
 		files := folderFiles[dir]
 		sort.Slice(files, func(i, j int) bool {
-			return naturalLess(files[i], files[j])
+			return NaturalLess(files[i], files[j])
 		})
 		result.Candidates = append(result.Candidates, Candidate{
 			Path:     dir,
@@ -151,9 +151,9 @@ func Scan(root string) (ScanResult, error) {
 	return result, nil
 }
 
-// naturalLess compares two strings with embedded integer chunks ordered numerically
+// NaturalLess compares two strings with embedded integer chunks ordered numerically
 // (so "Chapter 2.mp3" sorts before "Chapter 10.mp3").
-func naturalLess(a, b string) bool {
+func NaturalLess(a, b string) bool {
 	ia, ib := 0, 0
 	for ia < len(a) && ib < len(b) {
 		ra, rb := rune(a[ia]), rune(b[ib])

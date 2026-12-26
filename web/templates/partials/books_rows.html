@@ -25,6 +25,10 @@
               hx-target="#toast-area"
               hx-swap="innerHTML">Remove</button>
     {{else}}
+      <button class="btn btn-xs btn-play"
+              type="button"
+              title="Sample audio"
+              onclick="openPlayer('{{.ForgeID}}')">▶</button>
       <button class="btn btn-xs"
               type="button"
               onclick="forgeRememberSelection('{{.ForgeID}}')"

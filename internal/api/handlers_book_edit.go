@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -107,6 +108,29 @@ func (s *Server) handleBookCover(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-cache")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(data)
+}
+
+func (s *Server) handleAudioStream(w http.ResponseWriter, r *http.Request) {
+	forgeID := strings.TrimSpace(r.PathValue("id"))
+	book, err := s.store.GetBook(r.Context(), forgeID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			http.NotFound(w, r)
+			return
+		}
+		http.Error(w, "failed to look up book", http.StatusInternalServerError)
+		return
+	}
+	audioPath, err := s.resolveBookAudioFile(book)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	switch strings.ToLower(filepath.Ext(audioPath)) {
+	case ".m4b", ".m4a":
+		w.Header().Set("Content-Type", "audio/mp4")
+	}
+	http.ServeFile(w, r, audioPath)
 }
 
 func (s *Server) handleUpdateBookMetadataAPI(w http.ResponseWriter, r *http.Request) {
@@ -513,16 +537,24 @@ func (s *Server) resolveBookAudioFile(book store.Book) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	var audioFiles []string
 	for _, e := range entries {
 		if e.IsDir() {
 			continue
 		}
 		full := filepath.Join(p, e.Name())
-		if pipeline.IsAudioFile(full) {
-			return full, nil
+		if pipeline.IsInProgress(full) || !pipeline.IsAudioFile(full) {
+			continue
 		}
+		audioFiles = append(audioFiles, full)
 	}
-	return "", fmt.Errorf("no audio file found in folder %q", p)
+	if len(audioFiles) == 0 {
+		return "", fmt.Errorf("no audio file found in folder %q", p)
+	}
+	sort.Slice(audioFiles, func(i, j int) bool {
+		return pipeline.NaturalLess(audioFiles[i], audioFiles[j])
+	})
+	return audioFiles[0], nil
 }
 
 func parseOptionalYear(raw string) (*int, error) {

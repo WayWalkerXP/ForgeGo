@@ -150,6 +150,7 @@ func (s *Server) registerRoutes() error {
 	s.mux.HandleFunc("GET /api/books", s.handleListBooksAPI)
 	s.mux.HandleFunc("GET /api/books/{id}", s.handleGetBookAPI)
 	s.mux.HandleFunc("GET /api/books/{id}/cover", s.handleBookCover)
+	s.mux.HandleFunc("GET /api/audio/{id}", s.handleAudioStream)
 	s.mux.HandleFunc("PUT /api/books/{id}/metadata", s.handleUpdateBookMetadataAPI)
 	s.mux.HandleFunc("POST /api/books/{id}/ready", s.handleToggleBookReadyAPI)
 	s.mux.HandleFunc("POST /api/books/{id}/audible/search", s.handleAudibleSearchBookAPI)
@@ -184,6 +185,7 @@ func (s *Server) registerRoutes() error {
 	// HTMX fragment routes
 	s.mux.HandleFunc("GET /ui/incoming/table", s.handleIncomingTableUI)
 	s.mux.HandleFunc("GET /ui/books/table", s.handleBooksTableUI)
+	s.mux.HandleFunc("GET /ui/player/{id}", s.handlePlayerUI)
 	s.mux.HandleFunc("GET /ui/books/{id}/modal", s.handleBookModalUI)
 	s.mux.HandleFunc("POST /ui/books/{id}/metadata", s.handleSaveBookMetadataUI)
 	s.mux.HandleFunc("POST /ui/books/{id}/ready", s.handleToggleBookReadyUI)
