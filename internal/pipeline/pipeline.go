@@ -270,6 +270,13 @@ func (p *Pipeline) ApplyTagPatch(
 			book.FileSize = st.Size()
 			book.FileMtime = st.ModTime().Unix()
 		}
+		if (book.Disposition == store.DispositionIncoming || book.Disposition == store.DispositionPendingReview) &&
+			(source == store.SourceManual || opType == store.OperationAIApply) {
+			if dupID, _, collided := p.DetectIncomingCollision(ctx, book); collided {
+				book.DuplicateOf = dupID
+				book.IncludeInRun = false
+			}
+		}
 		if _, err := p.store.UpdateBook(ctx, book); err != nil {
 			return store.Operation{}, media.Metadata{}, fmt.Errorf("updating book metadata in store: %w", err)
 		}
@@ -316,21 +323,46 @@ func (p *Pipeline) ShelveBook(ctx context.Context, forgeID, sourcePath string) (
 	if ext == "" {
 		ext = ".m4b"
 	}
-	desired, err := RenderShelfPath(
+	desired, err := RenderShelfPathWithSuffix(
 		p.cfg.Paths.LibraryDir,
 		p.cfg.Naming.ShelfTemplate,
 		p.cfg.Naming.FilenameTemplate,
 		meta,
+		book.ShelfSuffix,
 		ext,
 	)
 	if err != nil {
 		return "", store.Operation{}, err
 	}
 
-	targetPath, err := CollisionSafePath(desired, nil)
-	if err != nil {
-		return "", store.Operation{}, err
+	// Hard ABS invariant: strictly one .m4b per library book directory.
+	// Never append " (2)" inside library_dir; instead hold the book as a Duplicate.
+	occDir, occFiles := findOccupiedBookDir(p.cfg.Paths.LibraryDir, filepath.Dir(desired))
+	_, destStatErr := os.Stat(desired)
+	if len(occFiles) > 0 || destStatErr == nil {
+		var (
+			collidingID  string
+			existingPath = desired
+		)
+		if len(occFiles) > 0 {
+			existingPath = occFiles[0]
+			if occBook, ok := p.ensureLibraryFolderIndexed(ctx, occDir, occFiles, forgeID); ok {
+				collidingID = occBook.ForgeID
+			}
+		}
+		book.IncludeInRun = false
+		if collidingID != "" {
+			book.DuplicateOf = collidingID
+		}
+		_, _ = p.store.UpdateBook(ctx, book)
+		return "", store.Operation{}, &ShelfCollisionError{
+			TargetDir:       filepath.Dir(desired),
+			ExistingPath:    existingPath,
+			CollidingBookID: collidingID,
+		}
 	}
+
+	targetPath := desired
 
 	beforeSnap := MoveSnapshot{
 		Path:         sourcePath,
@@ -492,6 +524,22 @@ func (p *Pipeline) processCandidate(ctx context.Context, cand Candidate, opts Ru
 		}
 	}
 
+	// Pre-conversion shelf & library collision gate: catch duplicates or occupied
+	// library_dir folders BEFORE spending CPU on ffmpeg or archiving originals.
+	if p.cfg.CanShelve() && !opts.DisableShelve {
+		if curBook, getErr := p.store.GetBook(ctx, forgeID); getErr == nil {
+			checkBook := curBook
+			applyMetadataToBook(&checkBook, meta)
+			if dupID, _, collided := p.DetectIncomingCollision(ctx, checkBook); collided {
+				curBook.DuplicateOf = dupID
+				curBook.IncludeInRun = false
+				_, _ = p.store.UpdateBook(ctx, curBook)
+				res.HeldBack = true
+				return res
+			}
+		}
+	}
+
 	if _, err := p.store.CreateArtifact(ctx, store.BookArtifact{
 		ForgeID:       forgeID,
 		ArtifactType:  store.ArtifactSourceFile,
@@ -507,7 +555,9 @@ func (p *Pipeline) processCandidate(ctx context.Context, cand Candidate, opts Ru
 	isSingleM4B := len(cand.Files) == 1 && strings.EqualFold(filepath.Ext(cand.Files[0]), ".m4b")
 	mode := opts.EncodeMode
 	if mode == "" {
-		if media.DetectDramatic(meta) {
+		if hasExistingBook && existingBook.PreserveBitrate {
+			mode = media.ModeRemux
+		} else if media.DetectDramatic(meta) {
 			mode = media.ModeDrama
 		} else {
 			mode = media.ModeDowncode
@@ -546,6 +596,17 @@ func (p *Pipeline) processCandidate(ctx context.Context, cand Candidate, opts Ru
 			// If source bitrate is below downcode floor, still convert safely at source bitrate/channels.
 			bitrate = max(32, min(primaryInfo.BitrateKbps(), p.cfg.Encoding.MaxBitrateKbps))
 			channels = primaryInfo.Channels
+		} else if mode == media.ModeRemux && !strings.EqualFold(primaryInfo.Codec, "aac") {
+			// Preserve high-bitrate non-AAC sources (MP3/FLAC) within safe AAC encoder bounds.
+			maxAAC := 256
+			if channels > 1 {
+				maxAAC = 320
+			}
+			srcKbps := primaryInfo.NormalizedBitrateKbps()
+			if srcKbps <= 0 {
+				srcKbps = primaryInfo.BitrateKbps()
+			}
+			bitrate = min(max(64, srcKbps), maxAAC)
 		}
 
 		convRes, err := media.ConvertToM4B(ctx, media.ConvertRequest{
@@ -636,14 +697,20 @@ func (p *Pipeline) processCandidate(ctx context.Context, cand Candidate, opts Ru
 		res.OperationIDs = append(res.OperationIDs, tagOp.ID)
 
 		// If the user opted to use Audible's cover art, download and embed it now.
+		embeddedAudibleCover := false
 		if hasExistingBook && existingBook.UseAudibleCover && strings.TrimSpace(existingBook.CoverURL) != "" {
 			if imgData, _, dlErr := media.DownloadCover(ctx, existingBook.CoverURL, nil); dlErr == nil {
 				if embErr := media.EmbedCover(ctx, workingPath, imgData, p.cfg.Safety.SafeTagWrites); embErr != nil {
 					p.logger.Warn("failed embedding Audible cover on converted M4B", "forge_id", forgeID, "err", embErr)
+				} else {
+					embeddedAudibleCover = true
 				}
 			} else {
 				p.logger.Warn("failed downloading Audible cover", "forge_id", forgeID, "url", existingBook.CoverURL, "err", dlErr)
 			}
+		}
+		if !embeddedAudibleCover {
+			p.embedStagedCoverArtifact(ctx, forgeID, workingPath)
 		}
 	} else {
 		// Single M4B: stamp FORGE_ID and any staged metadata edits from SQLite.
@@ -666,14 +733,20 @@ func (p *Pipeline) processCandidate(ctx context.Context, cand Candidate, opts Ru
 			res.OperationIDs = append(res.OperationIDs, tagOp.ID)
 		}
 
+		embeddedAudibleCover := false
 		if hasExistingBook && existingBook.UseAudibleCover && strings.TrimSpace(existingBook.CoverURL) != "" {
 			if imgData, _, dlErr := media.DownloadCover(ctx, existingBook.CoverURL, nil); dlErr == nil {
 				if embErr := media.EmbedCover(ctx, workingPath, imgData, p.cfg.Safety.SafeTagWrites); embErr != nil {
 					p.logger.Warn("failed embedding Audible cover on M4B", "forge_id", forgeID, "err", embErr)
+				} else {
+					embeddedAudibleCover = true
 				}
 			} else {
 				p.logger.Warn("failed downloading Audible cover", "forge_id", forgeID, "url", existingBook.CoverURL, "err", dlErr)
 			}
+		}
+		if !embeddedAudibleCover {
+			p.embedStagedCoverArtifact(ctx, forgeID, workingPath)
 		}
 
 		// Move into output_dir first when configured and not shelving directly from incoming.
@@ -725,9 +798,17 @@ func (p *Pipeline) processCandidate(ctx context.Context, cand Candidate, opts Ru
 	if p.cfg.CanShelve() && !opts.DisableShelve {
 		shelvedPath, shelveOp, err := p.ShelveBook(ctx, forgeID, workingPath)
 		if err != nil {
+			if errors.Is(err, ErrShelfCollision) {
+				heldPath := p.holdConvertedFileInIncoming(ctx, forgeID, workingPath)
+				p.logger.Warn("held book from shelving due to occupied library folder", "forge_id", forgeID, "path", heldPath, "err", err)
+				res.HeldBack = true
+				res.FinalPath = heldPath
+				return res
+			}
 			res.Err = err
 			return res
 		}
+		p.cleanupStagedCoverArtifacts(ctx, forgeID)
 		workingPath = shelvedPath
 		res.Shelved = true
 		res.OperationIDs = append(res.OperationIDs, shelveOp.ID)
@@ -843,10 +924,11 @@ func (p *Pipeline) DiscardIncomingDuplicate(ctx context.Context, incomingForgeID
 }
 
 // ReplaceLibraryWithIncoming retires the existing shelved library copy (archiving
-// the file if it still exists on disk and deleting its old DB entry), clears the
+// the file if it still exists on disk and deleting its old DB entry), optionally
+// carries over curated metadata/cover and bitrate preservation settings, clears the
 // duplicate link on the incoming copy, and marks the incoming book ready if its
 // core Author/Title metadata is valid.
-func (p *Pipeline) ReplaceLibraryWithIncoming(ctx context.Context, incomingForgeID string) (store.Book, string, error) {
+func (p *Pipeline) ReplaceLibraryWithIncoming(ctx context.Context, incomingForgeID string, opts ...ReplaceDuplicateOptions) (store.Book, string, error) {
 	inc, err := p.store.GetBook(ctx, incomingForgeID)
 	if err != nil {
 		return store.Book{}, "", err
@@ -855,9 +937,21 @@ func (p *Pipeline) ReplaceLibraryWithIncoming(ctx context.Context, incomingForge
 		return inc, "", nil
 	}
 
+	var opt ReplaceDuplicateOptions
+	if len(opts) > 0 {
+		opt = opts[0]
+	}
+
 	var archivedPath string
 	if lib, err := p.store.GetBook(ctx, inc.DuplicateOf); err == nil {
-		if libPath, ok := p.resolveLiveBookPath(ctx, lib.ForgeID); ok {
+		libPath, libExists := p.resolveLiveBookPath(ctx, lib.ForgeID)
+
+		if opt.CopyLibraryTags {
+			copyCuratedMetadataFromLibrary(&inc, lib)
+			p.stageLibraryCoverIfIncomingMissing(ctx, &inc, lib, libPath, libExists)
+		}
+
+		if libExists {
 			destRoot := p.cfg.Paths.ArchiveDir
 			if destRoot == "" {
 				destRoot = p.cfg.EffectiveDuplicatesDir(p.cfg.Paths.IncomingDir)
@@ -888,7 +982,11 @@ func (p *Pipeline) ReplaceLibraryWithIncoming(ctx context.Context, incomingForge
 		}
 	}
 
+	if opt.PreserveBitrate != nil {
+		inc.PreserveBitrate = *opt.PreserveBitrate
+	}
 	inc.DuplicateOf = ""
+	inc.DuplicateIgnoredOf = ""
 	if HasValidCoreMetadata(inc.Author, inc.Title) {
 		inc.IncludeInRun = true
 	}
@@ -897,6 +995,167 @@ func (p *Pipeline) ReplaceLibraryWithIncoming(ctx context.Context, incomingForge
 		return store.Book{}, archivedPath, err
 	}
 	return updated, archivedPath, nil
+}
+
+func copyCuratedMetadataFromLibrary(inc *store.Book, lib store.Book) {
+	if v := strings.TrimSpace(lib.Author); v != "" {
+		inc.Author = v
+	}
+	if v := strings.TrimSpace(lib.Title); v != "" {
+		inc.Title = v
+	}
+	if v := strings.TrimSpace(lib.Subtitle); v != "" {
+		inc.Subtitle = v
+	}
+	if v := strings.TrimSpace(lib.Series); v != "" {
+		inc.Series = v
+	}
+	if v := strings.TrimSpace(lib.SeriesIndex); v != "" {
+		inc.SeriesIndex = v
+	}
+	if v := strings.TrimSpace(lib.Narrator); v != "" {
+		inc.Narrator = v
+	}
+	if lib.Year != nil && *lib.Year > 0 {
+		y := *lib.Year
+		inc.Year = &y
+	}
+	if v := strings.TrimSpace(lib.Genre); v != "" {
+		inc.Genre = v
+	}
+	if v := strings.TrimSpace(lib.Publisher); v != "" {
+		inc.Publisher = v
+	}
+	if v := strings.TrimSpace(lib.Language); v != "" {
+		inc.Language = v
+	}
+	if v := strings.TrimSpace(lib.AudibleASIN); v != "" {
+		inc.AudibleASIN = v
+	}
+	if v := strings.TrimSpace(lib.Comment); v != "" {
+		inc.Comment = v
+	}
+}
+
+func (p *Pipeline) stageLibraryCoverIfIncomingMissing(ctx context.Context, inc *store.Book, lib store.Book, libPath string, libExists bool) {
+	if inc == nil {
+		return
+	}
+	// Check if incoming already has an embedded or folder cover.
+	if incPath, ok := p.resolveBookPathFromModel(*inc); ok {
+		probePath := incPath
+		if info, err := os.Stat(incPath); err == nil && info.IsDir() {
+			if files := audioFilesInDir(incPath); len(files) > 0 {
+				probePath = files[0]
+			}
+		}
+		if data, _, err := media.ExtractCoverOrFolder(ctx, probePath); err == nil && len(data) > 0 {
+			return
+		}
+	}
+
+	if libExists && p.cfg.Paths.StateDir != "" {
+		if imgData, mime, err := media.ExtractCoverOrFolder(ctx, libPath); err == nil && len(imgData) > 0 {
+			coverExt := ".jpg"
+			if strings.EqualFold(mime, "image/png") {
+				coverExt = ".png"
+			}
+			stagedDir := filepath.Join(p.cfg.Paths.StateDir, "staged_covers")
+			if mkErr := os.MkdirAll(stagedDir, 0o755); mkErr == nil {
+				stagedPath := filepath.Join(stagedDir, inc.ForgeID+coverExt)
+				if wrErr := os.WriteFile(stagedPath, imgData, 0o644); wrErr == nil {
+					_, _ = p.store.CreateArtifact(ctx, store.BookArtifact{
+						ForgeID:      inc.ForgeID,
+						ArtifactType: store.ArtifactCover,
+						Path:         stagedPath,
+						SizeBytes:    int64(len(imgData)),
+					})
+					return
+				}
+			}
+		}
+	}
+
+	if strings.TrimSpace(lib.CoverURL) != "" && strings.TrimSpace(inc.CoverURL) == "" {
+		inc.CoverURL = lib.CoverURL
+		inc.UseAudibleCover = true
+	}
+}
+
+func (p *Pipeline) embedStagedCoverArtifact(ctx context.Context, forgeID, workingPath string) {
+	artifacts, err := p.store.ListArtifactsByBook(ctx, forgeID)
+	if err != nil || len(artifacts) == 0 {
+		return
+	}
+	var coverPath string
+	for i := len(artifacts) - 1; i >= 0; i-- {
+		if artifacts[i].ArtifactType == store.ArtifactCover {
+			if _, statErr := os.Stat(artifacts[i].Path); statErr == nil {
+				coverPath = artifacts[i].Path
+				break
+			}
+		}
+	}
+	if coverPath == "" {
+		return
+	}
+	// Only embed staged cover when the M4B doesn't already have embedded artwork.
+	if data, _, err := media.ExtractCover(ctx, workingPath); err == nil && len(data) > 0 {
+		return
+	}
+	imgData, err := os.ReadFile(coverPath)
+	if err != nil || len(imgData) == 0 {
+		return
+	}
+	if embErr := media.EmbedCover(ctx, workingPath, imgData, p.cfg.Safety.SafeTagWrites); embErr != nil {
+		p.logger.Warn("failed embedding staged cover artifact", "forge_id", forgeID, "cover", coverPath, "err", embErr)
+	}
+}
+
+func (p *Pipeline) cleanupStagedCoverArtifacts(ctx context.Context, forgeID string) {
+	if strings.TrimSpace(p.cfg.Paths.StateDir) == "" {
+		return
+	}
+	stagedPrefix := filepath.Clean(filepath.Join(p.cfg.Paths.StateDir, "staged_covers")) + string(filepath.Separator)
+	artifacts, err := p.store.ListArtifactsByBook(ctx, forgeID)
+	if err != nil {
+		return
+	}
+	for _, a := range artifacts {
+		if a.ArtifactType != store.ArtifactCover {
+			continue
+		}
+		if strings.HasPrefix(filepath.Clean(a.Path), stagedPrefix) {
+			_ = os.Remove(a.Path)
+			_ = p.store.DeleteArtifact(ctx, a.ID)
+		}
+	}
+}
+
+func (p *Pipeline) holdConvertedFileInIncoming(ctx context.Context, forgeID, workingPath string) string {
+	heldPath := workingPath
+	if inDir := strings.TrimSpace(p.cfg.Paths.IncomingDir); inDir != "" {
+		cleanIn := filepath.Clean(inDir) + string(filepath.Separator)
+		if !strings.HasPrefix(filepath.Clean(workingPath), cleanIn) {
+			desired := filepath.Join(inDir, filepath.Base(workingPath))
+			if dest, err := CollisionSafePath(desired, nil); err == nil {
+				if mvErr := AtomicMove(workingPath, dest); mvErr == nil {
+					heldPath = dest
+				}
+			}
+		}
+	}
+	if book, err := p.store.GetBook(ctx, forgeID); err == nil {
+		book.RelativePath = p.relativePath(heldPath)
+		book.Disposition = store.DispositionIncoming
+		book.IncludeInRun = false
+		if st, statErr := os.Stat(heldPath); statErr == nil {
+			book.FileSize = st.Size()
+			book.FileMtime = st.ModTime().Unix()
+		}
+		_, _ = p.store.UpdateBook(ctx, book)
+	}
+	return heldPath
 }
 
 func (p *Pipeline) handleDuplicateConflict(ctx context.Context, forgeID, existingPath string, cand Candidate) (store.DuplicateConflict, error) {

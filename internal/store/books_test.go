@@ -59,12 +59,29 @@ func TestStore_BooksCRUDAndFilters(t *testing.T) {
 	// Update metadata and disposition.
 	created.Disposition = store.DispositionShelved
 	created.RelativePath = "David Eddings/The Belgariad/01 - Pawn of Prophecy.m4b"
+	created.PreserveBitrate = true
+	created.ShelfSuffix = "(Cameron Beierle)"
+	created.DuplicateIgnoredOf = "01920000-0000-7000-8000-000000000099"
 	updated, err := st.UpdateBook(ctx, created)
 	if err != nil {
 		t.Fatalf("UpdateBook: %v", err)
 	}
 	if updated.Disposition != store.DispositionShelved {
 		t.Errorf("updated Disposition = %q, want shelved", updated.Disposition)
+	}
+	if !updated.PreserveBitrate || updated.ShelfSuffix != "(Cameron Beierle)" || updated.DuplicateIgnoredOf != "01920000-0000-7000-8000-000000000099" {
+		t.Errorf("updated v8 fields = (%v, %q, %q), want (true, '(Cameron Beierle)', '01920000-0000-7000-8000-000000000099')",
+			updated.PreserveBitrate, updated.ShelfSuffix, updated.DuplicateIgnoredOf)
+	}
+	if err := st.ClearDuplicateLinks(ctx, "01920000-0000-7000-8000-000000000099"); err != nil {
+		t.Fatalf("ClearDuplicateLinks: %v", err)
+	}
+	afterClear, err := st.GetBook(ctx, created.ForgeID)
+	if err != nil {
+		t.Fatalf("GetBook after ClearDuplicateLinks: %v", err)
+	}
+	if afterClear.DuplicateIgnoredOf != "" {
+		t.Errorf("DuplicateIgnoredOf after ClearDuplicateLinks = %q, want empty", afterClear.DuplicateIgnoredOf)
 	}
 
 	// Create second book to test search & disposition filtering.

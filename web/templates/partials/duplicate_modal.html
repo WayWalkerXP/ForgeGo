@@ -12,6 +12,11 @@
         </div>
       </div>
       <div class="modal-header-actions">
+        <button type="button" class="btn btn-xs"
+                hx-get="/ui/books/{{.Incoming.Book.ForgeID}}/modal?tab=incoming&amp;mode=edit"
+                hx-target="#modal-root"
+                hx-swap="innerHTML"
+                title="Open full metadata &amp; Audible editor for this incoming book">Edit Metadata…</button>
         <button type="button" class="btn btn-xs" onclick="forgeCloseModal()" title="Close (Esc)">✕</button>
       </div>
     </div>
@@ -50,8 +55,13 @@
             <div style="font-size:11px;">
               <div><strong>{{if .Library.Book.Title}}{{.Library.Book.Title}}{{else}}<em>(no title)</em>{{end}}</strong></div>
               <div class="muted">{{.Library.Book.Author}}</div>
-              <div style="margin-top:4px;">{{.Library.Book.Format}} · <strong>{{.Library.AudioDisplay}}</strong> · {{.Library.DurationDisplay}} · {{.Library.SizeDisplay}}</div>
-              <div class="muted">{{.Library.TrackSummary}}</div>
+              <div style="margin-top:4px;">{{.Library.CodecDisplay}} · <strong>{{.Library.AudioDisplay}}</strong> · {{.Library.DurationDisplay}} · {{.Library.SizeDisplay}}</div>
+              <div class="muted">{{.Library.ChapterDisplay}} · {{.Library.TrackSummary}}</div>
+              {{if .Library.ExistsOnDisk}}
+                <button type="button" class="btn btn-xs btn-play" style="margin-top:6px;"
+                        onclick="openPlayer('{{.Library.Book.ForgeID}}')"
+                        title="Sample Library audio">▶ Sample Library</button>
+              {{end}}
             </div>
           </div>
         </div>
@@ -80,8 +90,13 @@
             <div style="font-size:11px;">
               <div><strong>{{if .Incoming.Book.Title}}{{.Incoming.Book.Title}}{{else}}<em>(no title)</em>{{end}}</strong></div>
               <div class="muted">{{.Incoming.Book.Author}}</div>
-              <div style="margin-top:4px;">{{.Incoming.Book.Format}} · <strong>{{.Incoming.AudioDisplay}}</strong> · {{.Incoming.DurationDisplay}} · {{.Incoming.SizeDisplay}}</div>
-              <div class="muted">{{.Incoming.TrackSummary}}</div>
+              <div style="margin-top:4px;">{{.Incoming.CodecDisplay}} · <strong>{{.Incoming.AudioDisplay}}</strong> · {{.Incoming.DurationDisplay}} · {{.Incoming.SizeDisplay}}</div>
+              <div class="muted">{{.Incoming.ChapterDisplay}} · {{.Incoming.TrackSummary}}</div>
+              {{if .Incoming.ExistsOnDisk}}
+                <button type="button" class="btn btn-xs btn-play" style="margin-top:6px;"
+                        onclick="openPlayer('{{.Incoming.Book.ForgeID}}')"
+                        title="Sample Incoming audio">▶ Sample Incoming</button>
+              {{end}}
             </div>
           </div>
         </div>
@@ -116,6 +131,46 @@
             hx-post="/ui/books/{{.Incoming.Book.ForgeID}}/duplicate/resolve"
             hx-target="#modal-root"
             hx-swap="innerHTML">
+
+        <div class="dup-options-grid">
+          <div class="dup-option-card">
+            <div class="compare-col-title">KEEP BOTH — SEPARATE LIBRARY FOLDER</div>
+            <div class="field" style="margin-bottom:4px;">
+              <label for="dup-shelf-suffix">Folder Disambiguator / Edition Suffix</label>
+              <input id="dup-shelf-suffix" type="text" name="shelf_suffix"
+                     value="{{.DefaultShelfSuffix}}"
+                     placeholder="e.g. (Ray Porter), (GraphicAudio), [ASIN]">
+            </div>
+            {{if .SuffixChips}}
+            <div class="chip-row">
+              {{range .SuffixChips}}
+                <button type="button" class="btn btn-xs btn-chip"
+                        data-suffix="{{.}}"
+                        onclick="document.getElementById('dup-shelf-suffix').value = this.getAttribute('data-suffix')">{{.}}</button>
+              {{end}}
+            </div>
+            {{end}}
+            <div class="muted" style="margin-top:6px;">
+              Appends to the book folder name so each edition keeps strictly one <code>.m4b</code> per ABS folder. Or click <strong>Edit Metadata…</strong> above if this is a different title.
+            </div>
+          </div>
+
+          <div class="dup-option-card">
+            <div class="compare-col-title">REPLACE LIBRARY COPY — UPGRADE OPTIONS</div>
+            <label style="display:flex;align-items:flex-start;gap:6px;cursor:pointer;color:var(--fg0);margin-bottom:6px;">
+              <input type="checkbox" name="copy_library_tags" value="true" style="margin-top:2px;" {{if .DefaultCopyLibraryTags}}checked{{end}}>
+              <span>Copy curated metadata &amp; cover from Library copy</span>
+            </label>
+            <label style="display:flex;align-items:flex-start;gap:6px;cursor:pointer;color:var(--fg0);">
+              <input type="checkbox" name="preserve_bitrate" value="true" style="margin-top:2px;" {{if .DefaultPreserveBitrate}}checked{{end}}>
+              <span>Keep source bitrate &amp; channels ({{.Incoming.AudioDisplay}} — don't downcode to {{.MaxBitrateKbps}}k)</span>
+            </label>
+            <div class="muted" style="margin-top:6px;">
+              The retired Library <code>.m4b</code> is moved safely to <code>archive_dir</code> (manageable in the Archive tab) before the upgrade shelves cleanly.
+            </div>
+          </div>
+        </div>
+
         <div class="modal-footer">
           <div style="display:flex;align-items:center;gap:8px;">
             <button type="button" class="btn" onclick="forgeCloseModal()">Cancel</button>
@@ -129,8 +184,8 @@
             </button>
             <button type="submit" name="action" value="keep_both" class="btn"
                     data-busy-label="Updating…"
-                    title="Clear the duplicate flag and keep both copies as separate books">
-              Not a Duplicate
+                    title="Shelve both copies into separate ABS folders using the disambiguator above">
+              Keep Both (Separate Folder)
             </button>
             <button type="submit" name="action" value="replace_library" class="btn btn-ok"
                     data-busy-label="Replacing…"

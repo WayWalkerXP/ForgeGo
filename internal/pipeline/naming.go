@@ -107,9 +107,44 @@ func RenderFilename(filenameTmpl string, meta media.Metadata, ext string) (strin
 	return rendered + ext, nil
 }
 
+// FormatShelfSuffix normalizes an optional folder disambiguator (e.g. "Ray Porter" ->
+// "(Ray Porter)", "[B01L082SCI]" -> "[B01L082SCI]") so it is path-safe and consistently delimited.
+func FormatShelfSuffix(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	if len(trimmed) >= 2 && trimmed[0] == '(' && trimmed[len(trimmed)-1] == ')' {
+		inner := SanitizeComponent(trimmed[1 : len(trimmed)-1])
+		if inner == "" {
+			return ""
+		}
+		return "(" + inner + ")"
+	}
+	if len(trimmed) >= 2 && trimmed[0] == '[' && trimmed[len(trimmed)-1] == ']' {
+		inner := SanitizeComponent(trimmed[1 : len(trimmed)-1])
+		if inner == "" {
+			return ""
+		}
+		return "[" + inner + "]"
+	}
+	cleaned := SanitizeComponent(trimmed)
+	if cleaned == "" {
+		return ""
+	}
+	return "(" + cleaned + ")"
+}
+
 // RenderShelfPath builds the full target path under root using shelfTmpl and filenameTmpl.
 // Empty directory segments (such as <series> on standalone books) are omitted cleanly.
 func RenderShelfPath(root, shelfTmpl, filenameTmpl string, meta media.Metadata, ext string) (string, error) {
+	return RenderShelfPathWithSuffix(root, shelfTmpl, filenameTmpl, meta, "", ext)
+}
+
+// RenderShelfPathWithSuffix builds the full target path under root using shelfTmpl and
+// filenameTmpl, appending a normalized shelfSuffix to the leaf book directory so each
+// edition/book keeps its own dedicated ABS folder (strictly one .m4b per folder).
+func RenderShelfPathWithSuffix(root, shelfTmpl, filenameTmpl string, meta media.Metadata, shelfSuffix, ext string) (string, error) {
 	vals := templateValues(meta)
 	parts := []string{root}
 
@@ -119,6 +154,18 @@ func RenderShelfPath(root, shelfTmpl, filenameTmpl string, meta media.Metadata, 
 			continue
 		}
 		parts = append(parts, rendered)
+	}
+
+	if formatted := FormatShelfSuffix(shelfSuffix); formatted != "" {
+		hasTitleSeg := strings.Contains(shelfTmpl, "<album>") || strings.Contains(shelfTmpl, "<title>")
+		if len(parts) > 1 && hasTitleSeg {
+			parts[len(parts)-1] = SanitizeComponent(parts[len(parts)-1] + " " + formatted)
+		} else {
+			bookDir := strings.TrimSpace(meta.EffectiveTitle() + " " + formatted)
+			if cleanDir := SanitizeComponent(bookDir); cleanDir != "" {
+				parts = append(parts, cleanDir)
+			}
+		}
 	}
 
 	filename, err := RenderFilename(filenameTmpl, meta, ext)

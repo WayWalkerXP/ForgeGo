@@ -40,6 +40,16 @@ type BookMetadataUpdateRequest struct {
 	IncludeInRun    *bool    `json:"include_in_run,omitempty"`
 	MatchConfidence *float64 `json:"match_confidence,omitempty"`
 	RuntimeWarning  string   `json:"runtime_warning,omitempty"`
+	PreserveBitrate *bool    `json:"preserve_bitrate,omitempty"`
+	ShelfSuffix     *string  `json:"shelf_suffix,omitempty"`
+}
+
+// DuplicateResolveRequest describes how to resolve an incoming book flagged as a duplicate.
+type DuplicateResolveRequest struct {
+	Action          string `json:"action"`
+	CopyLibraryTags bool   `json:"copy_library_tags"`
+	PreserveBitrate *bool  `json:"preserve_bitrate,omitempty"`
+	ShelfSuffix     string `json:"shelf_suffix"`
 }
 
 // AudibleSearchRequest queries Audible for matches against a specific book.
@@ -94,13 +104,28 @@ func (s *Server) handleBookCover(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	audioPath, err := s.resolveBookAudioFile(book)
-	if err != nil {
-		http.NotFound(w, r)
-		return
+	var (
+		data []byte
+		mime string
+	)
+	if audioPath, err := s.resolveBookAudioFile(book); err == nil {
+		data, mime, _ = media.ExtractCoverOrFolder(r.Context(), audioPath)
 	}
-	data, mime, err := media.ExtractCoverOrFolder(r.Context(), audioPath)
-	if err != nil || len(data) == 0 {
+	if len(data) == 0 {
+		if artifacts, err := s.store.ListArtifactsByBook(r.Context(), forgeID); err == nil {
+			for i := len(artifacts) - 1; i >= 0; i-- {
+				if artifacts[i].ArtifactType != store.ArtifactCover {
+					continue
+				}
+				if raw, rdErr := os.ReadFile(artifacts[i].Path); rdErr == nil && len(raw) > 0 {
+					data = raw
+					mime = http.DetectContentType(raw)
+					break
+				}
+			}
+		}
+	}
+	if len(data) == 0 {
 		http.NotFound(w, r)
 		return
 	}
@@ -257,14 +282,12 @@ func (s *Server) handleDeleteBookAPI(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleResolveDuplicateAPI(w http.ResponseWriter, r *http.Request) {
 	forgeID := strings.TrimSpace(r.PathValue("id"))
-	var payload struct {
-		Action string `json:"action"`
-	}
+	var payload DuplicateResolveRequest
 	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&payload); err != nil {
 		writeAPIError(w, http.StatusBadRequest, "invalid duplicate resolution JSON")
 		return
 	}
-	msg, err := s.resolveDuplicate(r.Context(), forgeID, payload.Action)
+	msg, err := s.resolveDuplicate(r.Context(), forgeID, payload)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			writeAPIError(w, http.StatusNotFound, err.Error())
@@ -276,14 +299,14 @@ func (s *Server) handleResolveDuplicateAPI(w http.ResponseWriter, r *http.Reques
 	writeJSON(w, http.StatusOK, map[string]any{"message": msg})
 }
 
-func (s *Server) resolveDuplicate(ctx context.Context, incomingForgeID, action string) (string, error) {
+func (s *Server) resolveDuplicate(ctx context.Context, incomingForgeID string, req DuplicateResolveRequest) (string, error) {
 	inc, err := s.store.GetBook(ctx, incomingForgeID)
 	if err != nil {
 		return "", err
 	}
 	name := bookDisplayName(inc)
 
-	switch strings.ToLower(strings.TrimSpace(action)) {
+	switch strings.ToLower(strings.TrimSpace(req.Action)) {
 	case "discard_incoming":
 		movedTo, err := s.pipeline.DiscardIncomingDuplicate(ctx, incomingForgeID)
 		if err != nil {
@@ -296,26 +319,44 @@ func (s *Server) resolveDuplicate(ctx context.Context, incomingForgeID, action s
 		return fmt.Sprintf("Removed duplicate incoming %q", name), nil
 
 	case "replace_library":
-		updated, archivedPath, err := s.pipeline.ReplaceLibraryWithIncoming(ctx, incomingForgeID)
+		updated, archivedPath, err := s.pipeline.ReplaceLibraryWithIncoming(ctx, incomingForgeID, pipeline.ReplaceDuplicateOptions{
+			CopyLibraryTags: req.CopyLibraryTags,
+			PreserveBitrate: req.PreserveBitrate,
+		})
 		if err != nil {
 			return "", err
 		}
 		s.bus.Publish(jobs.Event{Type: jobs.EventBookUpdated, ForgeID: updated.ForgeID})
-		if archivedPath != "" {
-			return fmt.Sprintf("Archived old library copy of %q and queued incoming replacement", name), nil
+		var notes []string
+		if req.CopyLibraryTags {
+			notes = append(notes, "copied curated library tags")
 		}
-		return fmt.Sprintf("Removed old library record for %q — incoming copy ready", name), nil
+		if updated.PreserveBitrate {
+			notes = append(notes, "keeping source bitrate")
+		}
+		suffix := ""
+		if len(notes) > 0 {
+			suffix = " (" + strings.Join(notes, ", ") + ")"
+		}
+		display := bookDisplayName(updated)
+		if archivedPath != "" {
+			return fmt.Sprintf("Archived old library copy of %q and queued replacement%s", display, suffix), nil
+		}
+		return fmt.Sprintf("Removed old library record for %q - incoming copy ready%s", display, suffix), nil
 
 	case "keep_both":
-		inc.DuplicateOf = ""
-		if _, err := s.store.UpdateBook(ctx, inc); err != nil {
+		updated, targetDir, err := s.pipeline.KeepBothIncomingDuplicate(ctx, incomingForgeID, req.ShelfSuffix)
+		if err != nil {
 			return "", err
 		}
-		s.bus.Publish(jobs.Event{Type: jobs.EventBookUpdated, ForgeID: inc.ForgeID})
+		s.bus.Publish(jobs.Event{Type: jobs.EventBookUpdated, ForgeID: updated.ForgeID})
+		if targetDir != "" {
+			return fmt.Sprintf("Keeping both copies of %q (separate library folder: %s)", name, targetDir), nil
+		}
 		return fmt.Sprintf("Cleared duplicate flag on %q (keeping both copies)", name), nil
 
 	default:
-		return "", fmt.Errorf("unknown duplicate action %q", action)
+		return "", fmt.Errorf("unknown duplicate action %q", req.Action)
 	}
 }
 
@@ -334,8 +375,20 @@ func (s *Server) toggleBookReady(ctx context.Context, forgeID string, explicit *
 	if explicit != nil {
 		next = *explicit
 	}
-	if next && !pipeline.HasValidCoreMetadata(book.Author, book.Title) {
-		return store.Book{}, fmt.Errorf("%w: fill in both Author and Title before marking ready", pipeline.ErrMissingCoreMetadata)
+	if next {
+		if !pipeline.HasValidCoreMetadata(book.Author, book.Title) {
+			return store.Book{}, fmt.Errorf("%w: fill in both Author and Title before marking ready", pipeline.ErrMissingCoreMetadata)
+		}
+		if strings.TrimSpace(book.DuplicateOf) != "" {
+			return store.Book{}, errors.New("cannot mark ready while flagged as a duplicate: click Duplicate to compare, replace, or disambiguate")
+		}
+		if dupID, _, collided := s.pipeline.DetectIncomingCollision(ctx, book); collided {
+			book.DuplicateOf = dupID
+			book.IncludeInRun = false
+			_, _ = s.store.UpdateBook(ctx, book)
+			s.bus.Publish(jobs.Event{Type: jobs.EventBookUpdated, ForgeID: forgeID})
+			return store.Book{}, errors.New("matches an existing Library book: click Duplicate to compare, replace, or disambiguate")
+		}
 	}
 
 	updated, err := s.store.SetBookIncludeInRun(ctx, forgeID, next)
@@ -479,6 +532,12 @@ func (s *Server) saveBookMetadata(ctx context.Context, forgeID string, req BookM
 		book.CoverURL = coverURL
 	}
 	book.UseAudibleCover = req.UseAudibleCover && book.CoverURL != ""
+	if req.PreserveBitrate != nil {
+		book.PreserveBitrate = *req.PreserveBitrate
+	}
+	if req.ShelfSuffix != nil {
+		book.ShelfSuffix = pipeline.FormatShelfSuffix(*req.ShelfSuffix)
+	}
 	if req.MatchConfidence != nil {
 		c := *req.MatchConfidence
 		book.MatchConfidence = &c
@@ -492,6 +551,15 @@ func (s *Server) saveBookMetadata(ctx context.Context, forgeID string, req BookM
 		book.RuntimeWarning = ""
 	} else {
 		book.RuntimeWarning = strings.TrimSpace(req.RuntimeWarning)
+	}
+
+	// Pre-conversion duplicate & shelf-folder collision check: never silently queue
+	// an incoming book that matches an existing Library copy or occupies its folder.
+	if dupID, _, collided := s.pipeline.DetectIncomingCollision(ctx, book); collided {
+		book.DuplicateOf = dupID
+		book.IncludeInRun = false
+	} else {
+		book.DuplicateOf = ""
 	}
 
 	updated, err := s.store.UpdateBook(ctx, book)

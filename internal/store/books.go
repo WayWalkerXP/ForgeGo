@@ -16,6 +16,7 @@ const bookColumns = `
 	duration_sec, bitrate_kbps, channels, format, audible_asin,
 	include_in_run, tag_stamped, file_size, file_mtime,
 	match_confidence, runtime_warning, cover_url, use_audible_cover, duplicate_of,
+	preserve_bitrate, shelf_suffix, duplicate_ignored_of,
 	created_at, updated_at`
 
 // CreateBook inserts a new book row keyed by ForgeID.
@@ -44,7 +45,7 @@ func (s *Store) CreateBook(ctx context.Context, b Book) (Book, error) {
 	_, err := s.writeDB.ExecContext(
 		ctx,
 		`INSERT INTO books (`+bookColumns+`)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		b.ForgeID,
 		b.Fingerprint,
 		b.RelativePath,
@@ -74,6 +75,9 @@ func (s *Store) CreateBook(ctx context.Context, b Book) (Book, error) {
 		b.CoverURL,
 		boolToInt(b.UseAudibleCover),
 		b.DuplicateOf,
+		boolToInt(b.PreserveBitrate),
+		b.ShelfSuffix,
+		b.DuplicateIgnoredOf,
 		formatTime(b.CreatedAt),
 		formatTime(b.UpdatedAt),
 	)
@@ -176,12 +180,19 @@ func (s *Store) FindShelvedDuplicate(ctx context.Context, fingerprint, asin, aut
 	return Book{}, "", false
 }
 
-// ClearDuplicateLinks clears duplicate_of on any incoming books pointing at targetForgeID.
+// ClearDuplicateLinks clears duplicate_of and duplicate_ignored_of on any incoming books pointing at targetForgeID.
 func (s *Store) ClearDuplicateLinks(ctx context.Context, targetForgeID string) error {
 	_, err := s.writeDB.ExecContext(
 		ctx,
-		`UPDATE books SET duplicate_of = '', updated_at = ? WHERE duplicate_of = ?`,
+		`UPDATE books
+		SET duplicate_of = CASE WHEN duplicate_of = ? THEN '' ELSE duplicate_of END,
+		    duplicate_ignored_of = CASE WHEN duplicate_ignored_of = ? THEN '' ELSE duplicate_ignored_of END,
+		    updated_at = ?
+		WHERE duplicate_of = ? OR duplicate_ignored_of = ?`,
+		targetForgeID,
+		targetForgeID,
 		formatTime(time.Now().UTC()),
+		targetForgeID,
 		targetForgeID,
 	)
 	return err
@@ -398,6 +409,7 @@ func (s *Store) UpdateBook(ctx context.Context, b Book) (Book, error) {
 		    duration_sec = ?, bitrate_kbps = ?, channels = ?, format = ?, audible_asin = ?,
 		    include_in_run = ?, tag_stamped = ?, file_size = ?, file_mtime = ?,
 		    match_confidence = ?, runtime_warning = ?, cover_url = ?, use_audible_cover = ?, duplicate_of = ?,
+		    preserve_bitrate = ?, shelf_suffix = ?, duplicate_ignored_of = ?,
 		    updated_at = ?
 		WHERE forge_id = ?`,
 		b.Fingerprint,
@@ -428,6 +440,9 @@ func (s *Store) UpdateBook(ctx context.Context, b Book) (Book, error) {
 		b.CoverURL,
 		boolToInt(b.UseAudibleCover),
 		b.DuplicateOf,
+		boolToInt(b.PreserveBitrate),
+		b.ShelfSuffix,
+		b.DuplicateIgnoredOf,
 		formatTime(updatedAt),
 		b.ForgeID,
 	)
@@ -522,6 +537,7 @@ func scanBook(row rowScanner) (Book, error) {
 		tagStamped      int
 		matchConfidence sql.NullFloat64
 		useAudibleCover int
+		preserveBitrate int
 		createdRaw      string
 		updatedRaw      string
 	)
@@ -555,6 +571,9 @@ func scanBook(row rowScanner) (Book, error) {
 		&b.CoverURL,
 		&useAudibleCover,
 		&b.DuplicateOf,
+		&preserveBitrate,
+		&b.ShelfSuffix,
+		&b.DuplicateIgnoredOf,
 		&createdRaw,
 		&updatedRaw,
 	)
@@ -574,6 +593,7 @@ func scanBook(row rowScanner) (Book, error) {
 		b.MatchConfidence = &c
 	}
 	b.UseAudibleCover = useAudibleCover != 0
+	b.PreserveBitrate = preserveBitrate != 0
 	if b.CreatedAt, err = parseTime(createdRaw); err != nil {
 		return Book{}, err
 	}

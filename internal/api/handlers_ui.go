@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"html/template"
+	"math"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -19,6 +20,7 @@ import (
 	"github.com/waywalkerxp/forgego/internal/config"
 	"github.com/waywalkerxp/forgego/internal/identity"
 	"github.com/waywalkerxp/forgego/internal/jobs"
+	"github.com/waywalkerxp/forgego/internal/media"
 	"github.com/waywalkerxp/forgego/internal/pipeline"
 	"github.com/waywalkerxp/forgego/internal/secrets"
 	"github.com/waywalkerxp/forgego/internal/store"
@@ -59,6 +61,8 @@ type bookRowVM struct {
 	IsLibrary       bool
 	DuplicateOf     string
 	IsDuplicate     bool
+	PreserveBitrate bool
+	ShelfSuffix     string
 }
 
 type duplicatePaneVM struct {
@@ -67,6 +71,9 @@ type duplicatePaneVM struct {
 	ExistsOnDisk    bool
 	SizeDisplay     string
 	TrackSummary    string
+	CodecDisplay    string
+	ChapterDisplay  string
+	FolderDisplay   string
 	AudioDisplay    string
 	DurationDisplay string
 	SeriesDisplay   string
@@ -81,10 +88,15 @@ type duplicateCompareRowVM struct {
 }
 
 type duplicateModalVM struct {
-	Incoming    duplicatePaneVM
-	Library     duplicatePaneVM
-	MatchReason string
-	Rows        []duplicateCompareRowVM
+	Incoming               duplicatePaneVM
+	Library                duplicatePaneVM
+	MatchReason            string
+	Rows                   []duplicateCompareRowVM
+	MaxBitrateKbps         int
+	DefaultCopyLibraryTags bool
+	DefaultPreserveBitrate bool
+	DefaultShelfSuffix     string
+	SuffixChips            []string
 }
 
 type bookModalVM struct {
@@ -99,6 +111,7 @@ type bookModalVM struct {
 	DefaultRegion   string
 	CanMarkReady    bool
 	AudibleEnabled  bool
+	MaxBitrateKbps  int
 }
 
 type playerVM struct {
@@ -442,8 +455,9 @@ func (s *Server) handleBookModalUI(w http.ResponseWriter, r *http.Request) {
 		Filename:        filepath.Base(book.RelativePath),
 		YearStr:         yearStr,
 		DefaultRegion:   s.cfg.Audible.Region,
-		CanMarkReady:    pipeline.HasValidCoreMetadata(book.Author, book.Title),
+		CanMarkReady:    pipeline.HasValidCoreMetadata(book.Author, book.Title) && strings.TrimSpace(book.DuplicateOf) == "",
 		AudibleEnabled:  s.audible != nil,
+		MaxBitrateKbps:  max(32, s.effectiveConfig(r.Context()).Encoding.MaxBitrateKbps),
 	})
 }
 
@@ -474,6 +488,17 @@ func (s *Server) handleSaveBookMetadataUI(w http.ResponseWriter, r *http.Request
 		}
 	}
 
+	var (
+		preservePtr *bool
+		suffixPtr   *string
+	)
+	if r.FormValue("has_upgrade_opts") == "true" {
+		pv := r.FormValue("preserve_bitrate") == "true"
+		preservePtr = &pv
+		sv := r.FormValue("shelf_suffix")
+		suffixPtr = &sv
+	}
+
 	updated, op, err := s.saveBookMetadata(r.Context(), forgeID, BookMetadataUpdateRequest{
 		Author:          r.FormValue("author"),
 		Title:           r.FormValue("title"),
@@ -492,6 +517,8 @@ func (s *Server) handleSaveBookMetadataUI(w http.ResponseWriter, r *http.Request
 		IncludeInRun:    includePtr,
 		MatchConfidence: confPtr,
 		RuntimeWarning:  r.FormValue("runtime_warning"),
+		PreserveBitrate: preservePtr,
+		ShelfSuffix:     suffixPtr,
 	})
 	if err != nil {
 		s.renderModalError(w, err.Error())
@@ -499,9 +526,13 @@ func (s *Server) handleSaveBookMetadataUI(w http.ResponseWriter, r *http.Request
 	}
 
 	name := bookDisplayName(updated)
+	noticeClass := "notice-ok"
 	msg := fmt.Sprintf("Saved staged metadata for %q", name)
 	if op != nil {
 		msg = fmt.Sprintf("Saved & wrote tags for %q (op #%d)", name, op.ID)
+	} else if strings.TrimSpace(updated.DuplicateOf) != "" {
+		noticeClass = "notice-warn"
+		msg = fmt.Sprintf("Saved metadata for %q - matches an existing Library book (click Duplicate to compare or replace)", name)
 	} else if updated.IncludeInRun {
 		msg = fmt.Sprintf("Saved metadata & marked %q ready for next run", name)
 	}
@@ -516,7 +547,8 @@ func (s *Server) handleSaveBookMetadataUI(w http.ResponseWriter, r *http.Request
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	// Clear modal-root and emit an out-of-band toast notice.
 	_, _ = fmt.Fprintf(w,
-		`<div id="toast-area" hx-swap-oob="innerHTML"><div class="notice notice-ok">%s</div></div>`,
+		`<div id="toast-area" hx-swap-oob="innerHTML"><div class="notice %s">%s</div></div>`,
+		noticeClass,
 		template.HTMLEscapeString(msg),
 	)
 }
@@ -855,8 +887,8 @@ func (s *Server) handleDuplicateModalUI(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	incPane := s.buildDuplicatePaneVM(inc)
-	libPane := s.buildDuplicatePaneVM(lib)
+	incPane := s.buildDuplicatePaneVM(r.Context(), inc, false)
+	libPane := s.buildDuplicatePaneVM(r.Context(), lib, true)
 
 	reason := "Matching book in Library"
 	switch {
@@ -866,6 +898,13 @@ func (s *Server) handleDuplicateModalUI(w http.ResponseWriter, r *http.Request) 
 		reason = "Matching Audible ASIN (" + strings.ToUpper(inc.AudibleASIN) + ")"
 	case inc.Author != "" && inc.Title != "" && strings.EqualFold(inc.Author, lib.Author) && strings.EqualFold(inc.Title, lib.Title):
 		reason = "Matching Author & Title"
+	case libPane.FolderDisplay != "" && strings.EqualFold(libPane.FolderDisplay, incPane.FolderDisplay):
+		reason = "Target library folder collision"
+	}
+
+	incDurDisplay := incPane.DurationDisplay
+	if delta := formatDurationDelta(inc.DurationSec, lib.DurationSec); delta != "" {
+		incDurDisplay = incDurDisplay + " " + delta
 	}
 
 	addRow := func(label, lv, iv string) duplicateCompareRowVM {
@@ -883,19 +922,32 @@ func (s *Server) handleDuplicateModalUI(w http.ResponseWriter, r *http.Request) 
 		addRow("Narrator", lib.Narrator, inc.Narrator),
 		addRow("Year", libPane.YearStr, incPane.YearStr),
 		addRow("ASIN", lib.AudibleASIN, inc.AudibleASIN),
-		addRow("Format", strings.ToUpper(lib.Format), strings.ToUpper(inc.Format)),
+		addRow("Codec", libPane.CodecDisplay, incPane.CodecDisplay),
 		addRow("Bitrate / Ch", libPane.AudioDisplay, incPane.AudioDisplay),
-		addRow("Duration", libPane.DurationDisplay, incPane.DurationDisplay),
+		addRow("Chapters", libPane.ChapterDisplay, incPane.ChapterDisplay),
+		addRow("Duration", libPane.DurationDisplay, incDurDisplay),
 		addRow("Total Size", libPane.SizeDisplay, incPane.SizeDisplay),
 		addRow("Tracks", libPane.TrackSummary, incPane.TrackSummary),
+		addRow("Shelf Folder", libPane.FolderDisplay, incPane.FolderDisplay),
 		addRow("Path", lib.RelativePath, inc.RelativePath),
 	}
 
+	maxBitrate := max(32, s.effectiveConfig(r.Context()).Encoding.MaxBitrateKbps)
+	defaultCopyTags := pipeline.HasValidCoreMetadata(lib.Author, lib.Title)
+	defaultPreserve := inc.PreserveBitrate || (inc.BitrateKbps > 0 && inc.BitrateKbps > max(maxBitrate+8, lib.BitrateKbps+8))
+
+	chips := buildShelfSuffixChips(inc, incPane.YearStr)
+
 	s.renderTemplate(w, "duplicate_modal", duplicateModalVM{
-		Incoming:    incPane,
-		Library:     libPane,
-		MatchReason: reason,
-		Rows:        rows,
+		Incoming:               incPane,
+		Library:                libPane,
+		MatchReason:            reason,
+		Rows:                   rows,
+		MaxBitrateKbps:         maxBitrate,
+		DefaultCopyLibraryTags: defaultCopyTags,
+		DefaultPreserveBitrate: defaultPreserve,
+		DefaultShelfSuffix:     inc.ShelfSuffix,
+		SuffixChips:            chips,
 	})
 }
 
@@ -905,8 +957,13 @@ func (s *Server) handleResolveDuplicateUI(w http.ResponseWriter, r *http.Request
 		s.renderModalError(w, "Invalid duplicate resolution payload")
 		return
 	}
-	action := r.FormValue("action")
-	msg, err := s.resolveDuplicate(r.Context(), forgeID, action)
+	preserve := r.FormValue("preserve_bitrate") == "true"
+	msg, err := s.resolveDuplicate(r.Context(), forgeID, DuplicateResolveRequest{
+		Action:          r.FormValue("action"),
+		CopyLibraryTags: r.FormValue("copy_library_tags") == "true",
+		PreserveBitrate: &preserve,
+		ShelfSuffix:     r.FormValue("shelf_suffix"),
+	})
 	if err != nil {
 		s.renderModalError(w, err.Error())
 		return
@@ -925,7 +982,7 @@ func (s *Server) handleResolveDuplicateUI(w http.ResponseWriter, r *http.Request
 	)
 }
 
-func (s *Server) buildDuplicatePaneVM(b store.Book) duplicatePaneVM {
+func (s *Server) buildDuplicatePaneVM(ctx context.Context, b store.Book, isLibrary bool) duplicatePaneVM {
 	series := b.Series
 	if series != "" && b.SeriesIndex != "" {
 		series = fmt.Sprintf("%s #%s", series, b.SeriesIndex)
@@ -935,35 +992,77 @@ func (s *Server) buildDuplicatePaneVM(b store.Book) duplicatePaneVM {
 		yearStr = strconv.Itoa(*b.Year)
 	}
 
+	folderDisplay := ""
+	if isLibrary {
+		if dir := filepath.ToSlash(filepath.Dir(b.RelativePath)); dir != "." && dir != "" {
+			folderDisplay = dir
+		}
+	} else if dir, ok := s.pipeline.RenderedBookShelfDir(b); ok {
+		if rel, err := filepath.Rel(s.cfg.Paths.LibraryDir, dir); err == nil {
+			folderDisplay = filepath.ToSlash(rel)
+		} else {
+			folderDisplay = dir
+		}
+	}
+
 	exists := false
 	totalBytes := b.FileSize
 	trackSummary := "1 file"
+	codecDisplay := strings.ToUpper(strings.TrimSpace(b.Format))
+	chapterDisplay := "—"
+
+	probeCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+
 	if fullPath, err := s.resolveBookFilePath(b); err == nil {
 		if info, statErr := os.Stat(fullPath); statErr == nil {
 			exists = true
 			if info.IsDir() {
 				var sum int64
-				var audioCount int
+				var audioFiles []string
 				if entries, rdErr := os.ReadDir(fullPath); rdErr == nil {
 					for _, e := range entries {
 						if e.IsDir() {
 							continue
 						}
-						if pipeline.IsAudioFile(e.Name()) {
-							audioCount++
+						fullEntry := filepath.Join(fullPath, e.Name())
+						if !pipeline.IsInProgress(fullEntry) && pipeline.IsAudioFile(fullEntry) {
+							audioFiles = append(audioFiles, fullEntry)
 						}
 						if fi, fiErr := e.Info(); fiErr == nil {
 							sum += fi.Size()
 						}
 					}
 				}
+				sort.Slice(audioFiles, func(i, j int) bool {
+					return pipeline.NaturalLess(audioFiles[i], audioFiles[j])
+				})
 				if sum > 0 {
 					totalBytes = sum
 				}
-				trackSummary = fmt.Sprintf("Folder (%d audio tracks)", audioCount)
+				trackSummary = fmt.Sprintf("Folder (%d audio tracks)", len(audioFiles))
+				if len(audioFiles) > 0 {
+					if probed, pErr := media.Probe(probeCtx, audioFiles[0]); pErr == nil {
+						if c := strings.TrimSpace(probed.Codec); c != "" {
+							codecDisplay = strings.ToUpper(c)
+						}
+						if len(audioFiles) == 1 {
+							chapterDisplay = formatChapterCount(probed.ChapterCount)
+						}
+					}
+					if len(audioFiles) > 1 {
+						chapterDisplay = fmt.Sprintf("%d chapters (from %d tracks)", len(audioFiles), len(audioFiles))
+					}
+				}
 			} else {
 				totalBytes = info.Size()
 				trackSummary = "Single file"
+				if probed, pErr := media.Probe(probeCtx, fullPath); pErr == nil {
+					if c := strings.TrimSpace(probed.Codec); c != "" {
+						codecDisplay = strings.ToUpper(c)
+					}
+					chapterDisplay = formatChapterCount(probed.ChapterCount)
+				}
 			}
 		}
 	} else {
@@ -976,11 +1075,73 @@ func (s *Server) buildDuplicatePaneVM(b store.Book) duplicatePaneVM {
 		ExistsOnDisk:    exists,
 		SizeDisplay:     formatBytes(totalBytes),
 		TrackSummary:    trackSummary,
+		CodecDisplay:    codecDisplay,
+		ChapterDisplay:  chapterDisplay,
+		FolderDisplay:   folderDisplay,
 		AudioDisplay:    formatAudioStream(b.BitrateKbps, b.Channels),
 		DurationDisplay: formatDuration(b.DurationSec),
 		SeriesDisplay:   series,
 		YearStr:         yearStr,
 	}
+}
+
+func formatChapterCount(n int) string {
+	switch n {
+	case 0:
+		return "0 chapters"
+	case 1:
+		return "1 chapter"
+	default:
+		return fmt.Sprintf("%d chapters", n)
+	}
+}
+
+func formatDurationDelta(incSec, libSec float64) string {
+	if incSec <= 0 || libSec <= 0 {
+		return ""
+	}
+	diff := incSec - libSec
+	if math.Abs(diff) < 30 {
+		return ""
+	}
+	sign := "+"
+	if diff < 0 {
+		sign = "-"
+		diff = -diff
+	}
+	return fmt.Sprintf("(%s%s)", sign, formatDuration(diff))
+}
+
+func buildShelfSuffixChips(inc store.Book, yearStr string) []string {
+	var chips []string
+	seen := make(map[string]struct{})
+	add := func(raw string) {
+		formatted := pipeline.FormatShelfSuffix(raw)
+		if formatted == "" {
+			return
+		}
+		key := strings.ToLower(formatted)
+		if _, dup := seen[key]; dup {
+			return
+		}
+		seen[key] = struct{}{}
+		chips = append(chips, formatted)
+	}
+	if strings.TrimSpace(inc.Narrator) != "" {
+		add(inc.Narrator)
+	}
+	if strings.TrimSpace(inc.Subtitle) != "" {
+		add(inc.Subtitle)
+	}
+	if asin := strings.ToUpper(strings.TrimSpace(inc.AudibleASIN)); asin != "" {
+		add("[" + asin + "]")
+	}
+	if yearStr != "" {
+		add(yearStr)
+	}
+	add("Unabridged")
+	add("GraphicAudio")
+	return chips
 }
 
 func (s *Server) handleReviewPage(w http.ResponseWriter, r *http.Request) {
@@ -1574,6 +1735,9 @@ func buildBookRowVM(b store.Book, status string, hasPending bool, isLibrary bool
 	readyTip := "Toggle inclusion in next pipeline run"
 	if !canReady {
 		readyTip = "Cannot mark ready: Author and Title are both required"
+	} else if !isLibrary && strings.TrimSpace(b.DuplicateOf) != "" {
+		canReady = false
+		readyTip = "Cannot mark ready: click Duplicate to replace or disambiguate first"
 	} else if b.IncludeInRun {
 		readyTip = "Included in next run (click to exclude)"
 	}
@@ -1581,6 +1745,11 @@ func buildBookRowVM(b store.Book, status string, hasPending bool, isLibrary bool
 	confText := ""
 	if b.MatchConfidence != nil {
 		confText = fmt.Sprintf("%.0f%%", *b.MatchConfidence*100)
+	}
+
+	audioDisp := formatAudioStream(b.BitrateKbps, b.Channels)
+	if !isLibrary && b.PreserveBitrate && audioDisp != "" {
+		audioDisp += " · keep"
 	}
 
 	label, cls := statusBadgeMeta(status)
@@ -1596,7 +1765,7 @@ func buildBookRowVM(b store.Book, status string, hasPending bool, isLibrary bool
 		FilenameHint:    filepath.Base(b.RelativePath),
 		SeriesDisplay:   series,
 		Format:          b.Format,
-		AudioDisplay:    formatAudioStream(b.BitrateKbps, b.Channels),
+		AudioDisplay:    audioDisp,
 		DurationDisplay: formatDuration(b.DurationSec),
 		AudibleASIN:     b.AudibleASIN,
 		IncludeInRun:    b.IncludeInRun,
@@ -1609,6 +1778,8 @@ func buildBookRowVM(b store.Book, status string, hasPending bool, isLibrary bool
 		IsLibrary:       isLibrary,
 		DuplicateOf:     b.DuplicateOf,
 		IsDuplicate:     strings.TrimSpace(b.DuplicateOf) != "",
+		PreserveBitrate: b.PreserveBitrate,
+		ShelfSuffix:     b.ShelfSuffix,
 	}
 }
 

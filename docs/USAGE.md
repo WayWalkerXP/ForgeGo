@@ -48,7 +48,7 @@ When a pipeline run executes (`forge run`, Web UI **Run Pipeline**, or TUI `R`),
    - `remux` converts into `.m4b` at the source bitrate and channel count (stream-copying when already AAC).
    - Original source files are moved to `archive_dir` — never deleted.
 8. **Safe Tag Write:** Stamps `FORGE_ID` and metadata onto the output via copy → write → verify → atomic rename (`safety.safe_tag_writes: true`), logging `before_json` / `after_json` to `operations_log`.
-9. **Atomic Shelve:** When `paths.library_dir` is configured, moves the `.m4b` atomically (hard link + unlink, or verified exclusive copy across filesystems) into the templated library path with case-insensitive collision safety (`(2)`, `(3)`…) and logs the move to `operations_log`.
+9. **Atomic Shelve (Strict One-M4B-Per-Folder Gate):** When `paths.library_dir` is configured, moves the `.m4b` atomically (hard link + unlink, or verified exclusive copy across filesystems) into the templated library path and logs the move to `operations_log`. ForgeGo **never** appends `(2)` inside an occupied `library_dir` book folder: if the target folder already contains an audiobook on disk (even an unsynced one) or matches a shelved Library book, the incoming copy is held as `Duplicate` so you can compare, sample, upgrade, or disambiguate it first.
 
 ### Naming Templates
 Configured under `naming:` in `config.yaml`:
@@ -80,6 +80,10 @@ The Web UI is served at `http://<host>:<port>/` with a **Gruvbox Dark** default 
 1. **Library (`/`):**
    - Information-dense `26px` monospace table (`FORGE_ID` prefix, status badge, author, title, series, format, duration, ASIN, and per-book **▶** sampling player, **Edit**, **Audible**, and **AI** actions).
    - **Audiobook Sampling Player (`▶`):** Streams audio over HTTP Range requests (`GET /api/audio/{id}`) with `-15s` / `+15s` skip and `1x` / `1.5x` / `2x` speed controls. Opens in a floating Document Picture-in-Picture window when supported, or falls back to a persistent bottom-right mini-player that stays active across table updates and metadata edits.
+   - **Duplicate Comparison, Quality Upgrades & Folder Disambiguation:** Clicking an orange **Duplicate** pill on Incoming opens a side-by-side comparison modal showing codec, bitrate/channels, chapter count, duration delta, file size, target shelf folder, and **`▶ Sample`** buttons for both the Library and Incoming copies:
+     - **Replace Library Copy (Upgrade):** Moves the retired Library `.m4b` safely to `archive_dir` (manageable in the Archive tab) and queues the Incoming copy for clean shelving at the canonical path. Includes checkboxes to **Copy curated metadata & cover from Library copy** and **Keep source bitrate & channels** (`preserve_bitrate`, skipping the default `64k` downcode).
+     - **Keep Both (Separate Folder):** Appends a folder disambiguator suffix (e.g. `(Ray Porter)`, `(GraphicAudio)`, `[ASIN]`) to the leaf ABS book directory (with one-click chips or inline **Edit Metadata…**) and validates that the resulting folder is unoccupied so each book keeps strictly one `.m4b` and `.forge_id` per folder.
+     - **Keep Library (Move Incoming to Duplicates):** Sets the incoming copy aside in `duplicates_dir`.
    - Instant filter/search via HTMX without page reloads.
    - Shortcuts: `/` focuses search; `j` / `k` moves row selection.
 2. **Review Inbox (`/review`):**

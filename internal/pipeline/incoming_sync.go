@@ -83,6 +83,9 @@ func (p *Pipeline) ScanIncoming(ctx context.Context, onProgress func(pct float64
 			seenIDs[prev.ForgeID] = struct{}{}
 			if updatedDup, changed := p.reconcileIncomingDuplicate(ctx, prev); changed {
 				prev.DuplicateOf = updatedDup
+				if updatedDup != "" {
+					prev.IncludeInRun = false
+				}
 				_, _ = p.store.UpdateBook(ctx, prev)
 				summary.Updated++
 			} else {
@@ -170,6 +173,9 @@ func (p *Pipeline) ScanIncoming(ctx context.Context, onProgress func(pct float64
 			} else if resolvedDup, _ := p.reconcileIncomingDuplicate(ctx, existingBook); resolvedDup != existingBook.DuplicateOf {
 				existingBook.DuplicateOf = resolvedDup
 			}
+			if existingBook.DuplicateOf != "" {
+				existingBook.IncludeInRun = false
+			}
 			if _, err := p.store.UpdateBook(ctx, existingBook); err != nil {
 				summary.Warnings = append(summary.Warnings, fmt.Sprintf("update %s: %v", filepath.Base(cand.Path), err))
 				continue
@@ -192,9 +198,12 @@ func (p *Pipeline) ScanIncoming(ctx context.Context, onProgress func(pct float64
 			}
 			applyMetadataToBook(&book, meta)
 			if book.DuplicateOf == "" {
-				if dupBook, _, found := p.store.FindShelvedDuplicate(ctx, fp, book.AudibleASIN, book.Author, book.Title); found {
-					book.DuplicateOf = dupBook.ForgeID
+				if dupID, _, collided := p.DetectIncomingCollision(ctx, book); collided {
+					book.DuplicateOf = dupID
 				}
+			}
+			if book.DuplicateOf != "" {
+				book.IncludeInRun = false
 			}
 			if _, err := p.store.CreateBook(ctx, book); err != nil {
 				summary.Warnings = append(summary.Warnings, fmt.Sprintf("create %s: %v", filepath.Base(cand.Path), err))
@@ -219,8 +228,10 @@ func (p *Pipeline) ScanIncoming(ctx context.Context, onProgress func(pct float64
 		}
 		fullPath := filepath.Join(p.cfg.Paths.IncomingDir, filepath.FromSlash(old.RelativePath))
 		if _, err := os.Stat(fullPath); errors.Is(err, os.ErrNotExist) {
-			if err := p.store.DeleteBook(ctx, old.ForgeID); err == nil {
-				summary.Removed++
+			if _, live := p.resolveBookPathFromModel(old); !live {
+				if err := p.store.DeleteBook(ctx, old.ForgeID); err == nil {
+					summary.Removed++
+				}
 			}
 		}
 	}
@@ -295,20 +306,10 @@ func (p *Pipeline) resolveIncomingForgeID(ctx context.Context, cand Candidate, f
 }
 
 func (p *Pipeline) reconcileIncomingDuplicate(ctx context.Context, b store.Book) (string, bool) {
-	if b.DuplicateOf != "" {
-		if target, err := p.store.GetBook(ctx, b.DuplicateOf); err == nil && target.Disposition == store.DispositionShelved {
-			return b.DuplicateOf, false
-		}
-		// Previously linked library book was removed or marked missing -> check if another exists, else clear.
-		if dupBook, _, found := p.store.FindShelvedDuplicate(ctx, b.Fingerprint, b.AudibleASIN, b.Author, b.Title); found {
-			return dupBook.ForgeID, dupBook.ForgeID != b.DuplicateOf
-		}
-		return "", true
+	if dupID, _, collided := p.DetectIncomingCollision(ctx, b); collided {
+		return dupID, dupID != b.DuplicateOf
 	}
-	if dupBook, _, found := p.store.FindShelvedDuplicate(ctx, b.Fingerprint, b.AudibleASIN, b.Author, b.Title); found {
-		return dupBook.ForgeID, true
-	}
-	return "", false
+	return "", b.DuplicateOf != ""
 }
 
 func backfillBookMetadata(book *store.Book, meta media.Metadata) {

@@ -21,7 +21,7 @@
 
 ## SQLite Schema & Migrations (`internal/store/migrations/`)
 
-Current schema version: **v7**.
+Current schema version: **v8**.
 
 1. `0001_initial.sql`: `books`, `book_artifacts`, `operations_log`, `ai_proposals`, `jobs`, `conflicts`.
 2. `0002_audible_and_prompts.sql`: `audible_cache`, `prompt_versions`.
@@ -30,6 +30,7 @@ Current schema version: **v7**.
 5. `0005_duplicate_link.sql`: `duplicate_of` column + index on `books`.
 6. `0006_proposal_acknowledged.sql`: `acknowledged_at` column + inbox index on `ai_proposals`.
 7. `0007_archive_reviewed.sql`: `archive_reviews` table tracking archived entries marked reviewed for batch deletion.
+8. `0008_duplicate_upgrade_options.sql`: `preserve_bitrate`, `shelf_suffix`, and `duplicate_ignored_of` columns on `books` for quality upgrades and strict one-M4B-per-folder disambiguation.
 
 ### Book Dispositions (`store.Disposition`)
 

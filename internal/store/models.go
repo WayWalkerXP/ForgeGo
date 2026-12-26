@@ -52,11 +52,14 @@ type Book struct {
 	FileMtime       int64
 	MatchConfidence *float64
 	RuntimeWarning  string
-	CoverURL        string
-	UseAudibleCover bool
-	DuplicateOf     string
-	CreatedAt       time.Time
-	UpdatedAt       time.Time
+	CoverURL           string
+	UseAudibleCover    bool
+	DuplicateOf        string
+	PreserveBitrate    bool
+	ShelfSuffix        string
+	DuplicateIgnoredOf string
+	CreatedAt          time.Time
+	UpdatedAt          time.Time
 }
 
 // BookFilter narrows results returned by ListBooks.
