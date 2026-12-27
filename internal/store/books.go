@@ -17,6 +17,7 @@ const bookColumns = `
 	include_in_run, tag_stamped, file_size, file_mtime,
 	match_confidence, runtime_warning, cover_url, use_audible_cover, duplicate_of,
 	preserve_bitrate, shelf_suffix, duplicate_ignored_of,
+	has_cover, chapter_count, track_count,
 	created_at, updated_at`
 
 // CreateBook inserts a new book row keyed by ForgeID.
@@ -45,7 +46,7 @@ func (s *Store) CreateBook(ctx context.Context, b Book) (Book, error) {
 	_, err := s.writeDB.ExecContext(
 		ctx,
 		`INSERT INTO books (`+bookColumns+`)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		b.ForgeID,
 		b.Fingerprint,
 		b.RelativePath,
@@ -78,6 +79,9 @@ func (s *Store) CreateBook(ctx context.Context, b Book) (Book, error) {
 		boolToInt(b.PreserveBitrate),
 		b.ShelfSuffix,
 		b.DuplicateIgnoredOf,
+		boolPtrToNullInt(b.HasCover),
+		b.ChapterCount,
+		b.TrackCount,
 		formatTime(b.CreatedAt),
 		formatTime(b.UpdatedAt),
 	)
@@ -357,6 +361,27 @@ func buildBookFilterWhere(filter BookFilter) ([]string, []any, error) {
 		where = append(where, "TRIM(audible_asin) = ''")
 	}
 
+	if hi := strings.ToLower(strings.TrimSpace(filter.HealthIssue)); hi != "" {
+		clause, ok := buildBookHealthClause(hi)
+		if !ok {
+			return nil, nil, fmt.Errorf("%w: unknown health issue %q", ErrInvalidInput, filter.HealthIssue)
+		}
+		where = append(where, clause)
+	}
+
+	if filter.ForgeIDs != nil {
+		if len(filter.ForgeIDs) == 0 {
+			where = append(where, "1 = 0")
+		} else {
+			placeholders := make([]string, 0, len(filter.ForgeIDs))
+			for _, id := range filter.ForgeIDs {
+				placeholders = append(placeholders, "?")
+				args = append(args, id)
+			}
+			where = append(where, "forge_id IN ("+strings.Join(placeholders, ",")+")")
+		}
+	}
+
 	if filter.DuplicatesOnly {
 		where = append(where, `(
 			(TRIM(audible_asin) != '' AND UPPER(TRIM(audible_asin)) IN (
@@ -444,6 +469,7 @@ func (s *Store) UpdateBook(ctx context.Context, b Book) (Book, error) {
 		    include_in_run = ?, tag_stamped = ?, file_size = ?, file_mtime = ?,
 		    match_confidence = ?, runtime_warning = ?, cover_url = ?, use_audible_cover = ?, duplicate_of = ?,
 		    preserve_bitrate = ?, shelf_suffix = ?, duplicate_ignored_of = ?,
+		    has_cover = ?, chapter_count = ?, track_count = ?,
 		    updated_at = ?
 		WHERE forge_id = ?`,
 		b.Fingerprint,
@@ -477,6 +503,9 @@ func (s *Store) UpdateBook(ctx context.Context, b Book) (Book, error) {
 		boolToInt(b.PreserveBitrate),
 		b.ShelfSuffix,
 		b.DuplicateIgnoredOf,
+		boolPtrToNullInt(b.HasCover),
+		b.ChapterCount,
+		b.TrackCount,
 		formatTime(updatedAt),
 		b.ForgeID,
 	)
@@ -572,6 +601,9 @@ func scanBook(row rowScanner) (Book, error) {
 		matchConfidence sql.NullFloat64
 		useAudibleCover int
 		preserveBitrate int
+		hasCover        sql.NullInt64
+		chapterCount    sql.NullInt64
+		trackCount      sql.NullInt64
 		createdRaw      string
 		updatedRaw      string
 	)
@@ -608,6 +640,9 @@ func scanBook(row rowScanner) (Book, error) {
 		&preserveBitrate,
 		&b.ShelfSuffix,
 		&b.DuplicateIgnoredOf,
+		&hasCover,
+		&chapterCount,
+		&trackCount,
 		&createdRaw,
 		&updatedRaw,
 	)
@@ -628,6 +663,18 @@ func scanBook(row rowScanner) (Book, error) {
 	}
 	b.UseAudibleCover = useAudibleCover != 0
 	b.PreserveBitrate = preserveBitrate != 0
+	if hasCover.Valid {
+		hc := hasCover.Int64 != 0
+		b.HasCover = &hc
+	}
+	if chapterCount.Valid {
+		cc := int(chapterCount.Int64)
+		b.ChapterCount = &cc
+	}
+	if trackCount.Valid {
+		tc := int(trackCount.Int64)
+		b.TrackCount = &tc
+	}
 	if b.CreatedAt, err = parseTime(createdRaw); err != nil {
 		return Book{}, err
 	}
@@ -657,4 +704,11 @@ func boolToInt(v bool) int {
 		return 1
 	}
 	return 0
+}
+
+func boolPtrToNullInt(v *bool) any {
+	if v == nil {
+		return nil
+	}
+	return boolToInt(*v)
 }

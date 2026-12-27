@@ -1,0 +1,300 @@
+{{define "health_filter_chips_inner"}}
+{{range .}}
+  <a class="health-chip {{if .Active}}active{{end}} {{if gt .Count 0}}has-count{{end}}"
+     href="/library?lens=health&amp;issue={{.Key}}"
+     hx-get="/ui/library/lens?lens=health&amp;view=issues&amp;issue={{.Key}}"
+     hx-target="#library-lens-root"
+     hx-swap="innerHTML"
+     hx-push-url="/library?lens=health&amp;issue={{.Key}}"
+     title="{{.Tooltip}}">
+    <span>{{.Label}}</span>
+    <span class="pill {{if and (gt .Count 0) (ne .Key "any")}}pill-warn{{end}}">{{.Count}}</span>
+  </a>
+{{end}}
+{{end}}
+
+{{define "normalize_entity_rows"}}
+{{if not .Items}}
+<tr>
+  <td colspan="4" class="empty-state">No matching {{.Kind}} entities found across shelved books.</td>
+</tr>
+{{else}}
+{{range .Items}}
+<tr class="{{if .IsVariantGroup}}entity-variant-row{{end}}"
+    data-entity-name="{{.Name}}"
+    data-sim-key="{{.SimilarityKey}}"
+    data-suggested="{{.SuggestedTarget}}">
+  <td class="col-norm-check">
+    <input type="checkbox"
+           name="sources"
+           value="{{.Name}}"
+           class="norm-source-check"
+           onchange="forgeNormalizeTriggerPreview()">
+  </td>
+  <td class="col-norm-name" title="{{.Name}}">
+    <span class="entity-name-text">{{.Name}}</span>
+    {{if and .IsVariantGroup (eq .GroupIndex 0)}}
+      <span class="badge badge-pending" style="margin-left:6px;" title="Near-duplicate variant group ({{.GroupSize}} variants)">{{.GroupSize}} variants</span>
+      <button type="button"
+              class="btn btn-xs"
+              style="margin-left:4px;"
+              data-sim-key="{{.SimilarityKey}}"
+              data-suggested="{{.SuggestedTarget}}"
+              onclick="forgeNormalizeSelectGroup(this.dataset.simKey, this.dataset.suggested)"
+              title="Select all variants in this group and suggest '{{.SuggestedTarget}}'">Select group</button>
+    {{else if .IsVariantGroup}}
+      <span class="muted" style="font-size:10px;margin-left:6px;">↳ variant</span>
+    {{end}}
+  </td>
+  <td class="col-norm-count">{{.BookCount}}</td>
+  <td class="col-norm-action">
+    <button type="button"
+            class="btn btn-xs"
+            data-target-name="{{.Name}}"
+            onclick="forgeNormalizeUseTarget(this.dataset.targetName)"
+            title="Use as canonical target name">Use target</button>
+  </td>
+</tr>
+{{end}}
+{{end}}
+{{end}}
+
+{{define "normalize_preview"}}
+{{if .ErrorMsg}}
+  <div class="notice notice-err">{{.ErrorMsg}}</div>
+{{else if not .HasInput}}
+  <div class="muted" style="font-size:11px;padding:6px 0;">
+    Select one or more source names on the left and enter a canonical target name to preview affected shelved books.
+  </div>
+  <div style="margin-top:10px;display:flex;justify-content:flex-end;">
+    <button type="submit" class="btn btn-warn" disabled>Run Batch Normalize</button>
+  </div>
+{{else}}
+  <div class="normalize-preview-stats">
+    <div><strong>{{.Preview.AffectedCount}}</strong> shelved {{if eq .Preview.AffectedCount 1}}book{{else}}books{{end}} will be updated immediately</div>
+    <div class="muted" style="font-size:11px;">
+      {{.Preview.WillMoveCount}} will move to canonical paths
+      {{if gt .Preview.AlreadyCanonical 0}}· {{.Preview.AlreadyCanonical}} already canonical (skipped){{end}}
+    </div>
+  </div>
+  {{if .Preview.Samples}}
+    <div class="normalize-sample-list">
+      {{range .Preview.Samples}}
+        <div class="normalize-sample-row">
+          <div class="normalize-sample-title" title="{{.Title}}">{{.Title}}</div>
+          <div class="muted" style="font-size:10px;">
+            <code>{{.CurrentValue}}</code> → <code>{{.TargetValue}}</code>
+            {{if .WillMove}}
+              <br><span title="{{.CurrentPath}} -> {{.CanonicalPath}}">Move → <code>{{.CanonicalPath}}</code></span>
+            {{end}}
+          </div>
+        </div>
+      {{end}}
+      {{if gt .Preview.AffectedCount (len .Preview.Samples)}}
+        <div class="muted" style="font-size:10px;padding-top:4px;">…and {{.Preview.AffectedCount}} total affected books.</div>
+      {{end}}
+    </div>
+  {{end}}
+  <div class="notice notice-warn" style="margin-top:8px;margin-bottom:8px;font-size:11px;">
+    <strong>Immediate library mutation:</strong> Rewrites embedded audio tags, moves files to canonical <code>naming.go</code> paths, prunes empty parent folders, updates SQLite, and logs revertible before/after snapshots in Operations History.
+  </div>
+  <div style="display:flex;justify-content:flex-end;">
+    <button type="submit"
+            class="btn btn-warn"
+            {{if eq .Preview.AffectedCount 0}}disabled{{end}}>
+      Run Batch Normalize ({{.Preview.AffectedCount}} {{if eq .Preview.AffectedCount 1}}book{{else}}books{{end}})
+    </button>
+  </div>
+{{end}}
+{{end}}
+
+{{define "library_health_view"}}
+<div class="toolbar">
+  <div class="toolbar-group">
+    {{template "library_lens_bar" .}}
+    <span class="toolbar-divider" aria-hidden="true"></span>
+    <div class="lens-bar" role="tablist" aria-label="Health views">
+      <a class="lens-seg {{if eq .Health.SubView "issues"}}active{{end}}"
+         role="tab"
+         aria-selected="{{if eq .Health.SubView "issues"}}true{{else}}false{{end}}"
+         href="/library?lens=health&amp;view=issues"
+         hx-get="/ui/library/lens?lens=health&amp;view=issues"
+         hx-target="#library-lens-root"
+         hx-swap="innerHTML"
+         hx-push-url="/library?lens=health&amp;view=issues">Audit Issues</a>
+      <a class="lens-seg {{if eq .Health.SubView "normalize"}}active{{end}}"
+         role="tab"
+         aria-selected="{{if eq .Health.SubView "normalize"}}true{{else}}false{{end}}"
+         href="/library?lens=health&amp;view=normalize&amp;kind={{.Health.EntityKind}}"
+         hx-get="/ui/library/lens?lens=health&amp;view=normalize&amp;kind={{.Health.EntityKind}}"
+         hx-target="#library-lens-root"
+         hx-swap="innerHTML"
+         hx-push-url="/library?lens=health&amp;view=normalize&amp;kind={{.Health.EntityKind}}">Normalize Entities</a>
+    </div>
+
+    {{if eq .Health.SubView "issues"}}
+      <span class="toolbar-divider" aria-hidden="true"></span>
+      <form id="book-filter-form"
+            class="toolbar-group"
+            hx-get="/ui/library/health/table"
+            hx-target="#books-table-body"
+            hx-trigger="input changed delay:200ms from:#book-search, change from:#book-search-field, forgeSortChanged from:body, forgePageChanged from:body"
+            onsubmit="return false;">
+        <input id="health-issue" type="hidden" name="issue" value="{{.Health.ActiveIssue}}">
+        {{template "book_search_field_select" .SearchField}}
+        <input id="book-search" type="text" name="q" value="{{.Search}}" placeholder="Filter all fields… (/)" style="width: 210px;">
+        <input id="book-sort" type="hidden" name="sort" value="{{.SortBy}}">
+        <input id="book-dir" type="hidden" name="dir" value="{{.SortDir}}">
+        <input id="book-page" type="hidden" name="page" value="{{.Pager.Page}}">
+      </form>
+    {{else}}
+      <span class="toolbar-divider" aria-hidden="true"></span>
+      <div class="lens-bar" role="tablist" aria-label="Entity type">
+        <a class="lens-seg {{if eq .Health.EntityKind "author"}}active{{end}}"
+           href="/library?lens=health&amp;view=normalize&amp;kind=author"
+           hx-get="/ui/library/lens?lens=health&amp;view=normalize&amp;kind=author"
+           hx-target="#library-lens-root"
+           hx-swap="innerHTML"
+           hx-push-url="/library?lens=health&amp;view=normalize&amp;kind=author">Authors</a>
+        <a class="lens-seg {{if eq .Health.EntityKind "series"}}active{{end}}"
+           href="/library?lens=health&amp;view=normalize&amp;kind=series"
+           hx-get="/ui/library/lens?lens=health&amp;view=normalize&amp;kind=series"
+           hx-target="#library-lens-root"
+           hx-swap="innerHTML"
+           hx-push-url="/library?lens=health&amp;view=normalize&amp;kind=series">Series</a>
+        <a class="lens-seg {{if eq .Health.EntityKind "narrator"}}active{{end}}"
+           href="/library?lens=health&amp;view=normalize&amp;kind=narrator"
+           hx-get="/ui/library/lens?lens=health&amp;view=normalize&amp;kind=narrator"
+           hx-target="#library-lens-root"
+           hx-swap="innerHTML"
+           hx-push-url="/library?lens=health&amp;view=normalize&amp;kind=narrator">Narrators</a>
+      </div>
+      <form id="entity-filter-form"
+            class="toolbar-group"
+            hx-get="/ui/library/health/entities"
+            hx-target="#normalize-entity-tbody"
+            hx-trigger="input changed delay:200ms from:#entity-search, change from:#entity-dups-only"
+            onsubmit="return false;">
+        <input type="hidden" name="kind" value="{{.Health.EntityKind}}">
+        <input id="entity-search" type="text" name="eq" value="{{.Health.EntitySearch}}" placeholder="Filter {{.Health.EntityKind}}s…" style="width: 190px;">
+        <label class="inline-check-label" title="Show only near-duplicate variant groups (e.g. J.R.R. vs J. R. R.)">
+          <input id="entity-dups-only" type="checkbox" name="dups" value="true" {{if .Health.EntityDupOnly}}checked{{end}}>
+          <span>Near-duplicates ({{.Health.Entities.VariantGroupCount}})</span>
+        </label>
+      </form>
+    {{end}}
+  </div>
+
+  <div class="toolbar-group">
+    {{if eq .Health.SubView "issues"}}
+      <div id="table-pager" class="pager-group">{{template "table_pager" .Pager}}</div>
+    {{else}}
+      <span class="muted" style="font-size:11px;">{{.Health.Entities.TotalDistinct}} distinct · {{.Health.Entities.VariantGroupCount}} variant groups</span>
+    {{end}}
+    <button class="btn"
+            hx-post="/ui/actions/library-sync"
+            hx-target="#toast-area"
+            hx-swap="innerHTML"
+            title="On-demand scan of library_dir using .forge_id sidecars (backfills cover &amp; chapter health flags)">
+      Import / Sync Library
+    </button>
+    {{template "keys_button"}}
+  </div>
+</div>
+
+{{if eq .Health.SubView "issues"}}
+  <div id="health-filter-chips" class="health-chips-bar">
+    {{template "health_filter_chips_inner" .Health.Chips}}
+  </div>
+
+  {{if gt .Health.Summary.UnprobedHealth 0}}
+    <div class="health-unprobed-bar">
+      <span><strong>{{.Health.Summary.UnprobedHealth}}</strong> shelved books need a quick <strong>Import / Sync Library</strong> pass to populate cover &amp; chapter health flags (existing files are not modified).</span>
+    </div>
+  {{end}}
+
+  <div class="table-wrap"
+       hx-get="/ui/library/health/table"
+       hx-include="#health-issue,#book-search-field,#book-search,#book-sort,#book-dir,#book-page"
+       hx-trigger="sse:book.updated, sse:operation.reverted, forgeBookSaved from:body, forgeBookDeleted from:body"
+       hx-target="#books-table-body">
+    <table class="dense">
+      <thead>
+        <tr>
+          <th class="col-id sortable" data-sort="id" onclick="forgeToggleSort(this)">FORGE_ID<span class="sort-ind"></span></th>
+          <th class="col-status sortable" data-sort="status" onclick="forgeToggleSort(this)">Status<span class="sort-ind"></span></th>
+          <th class="col-author sortable" data-sort="author" onclick="forgeToggleSort(this)">Author<span class="sort-ind"></span></th>
+          <th class="col-title sortable" data-sort="title" onclick="forgeToggleSort(this)">Title<span class="sort-ind"></span></th>
+          <th class="col-series sortable" data-sort="series" onclick="forgeToggleSort(this)">Series<span class="sort-ind"></span></th>
+          <th class="col-fmt sortable" data-sort="fmt" onclick="forgeToggleSort(this)">Fmt<span class="sort-ind"></span></th>
+          <th class="col-audio sortable" data-sort="audio" onclick="forgeToggleSort(this)" title="Bitrate (kbps) / Audio channels (click to sort)">Br/Ch<span class="sort-ind"></span></th>
+          <th class="col-dur sortable" data-sort="duration" onclick="forgeToggleSort(this)">Duration<span class="sort-ind"></span></th>
+          <th class="col-asin sortable" data-sort="asin" onclick="forgeToggleSort(this)">ASIN<span class="sort-ind"></span></th>
+          <th class="col-actions-wide">Actions</th>
+        </tr>
+      </thead>
+      <tbody id="books-table-body">
+        {{template "books_rows" .Books}}
+      </tbody>
+    </table>
+  </div>
+{{else}}
+  <form id="normalize-batch-form"
+        class="normalize-split"
+        hx-post="/ui/library/health/normalize"
+        hx-target="#toast-area"
+        hx-swap="innerHTML">
+    <input type="hidden" name="kind" value="{{.Health.EntityKind}}">
+    <div class="normalize-list-pane"
+         hx-get="/ui/library/health/entities"
+         hx-include="#entity-filter-form"
+         hx-trigger="sse:book.updated, sse:operation.reverted"
+         hx-target="#normalize-entity-tbody">
+      <table class="dense normalize-table">
+        <thead>
+          <tr>
+            <th class="col-norm-check"><input type="checkbox" onclick="forgeNormalizeToggleVisible(this)" title="Select/deselect all visible"></th>
+            <th class="col-norm-name">{{.Health.EntityKind}} Name</th>
+            <th class="col-norm-count">Books</th>
+            <th class="col-norm-action">Action</th>
+          </tr>
+        </thead>
+        <tbody id="normalize-entity-tbody">
+          {{template "normalize_entity_rows" .Health.Entities}}
+        </tbody>
+      </table>
+    </div>
+
+    <aside class="normalize-action-pane">
+      <div class="card">
+        <h2>Batch Rename / Merge {{.Health.EntityKind}}s</h2>
+        <div class="field" style="margin-bottom:10px;">
+          <label for="normalize-target">Target Canonical Name</label>
+          <input id="normalize-target"
+                 type="text"
+                 name="target"
+                 placeholder="e.g. J.R.R. Tolkien"
+                 oninput="forgeNormalizeTriggerPreview()"
+                 required>
+        </div>
+
+        <div id="normalize-preview-trigger"
+             hx-post="/ui/library/health/normalize/preview"
+             hx-include="#normalize-batch-form"
+             hx-target="#normalize-preview-box"
+             hx-swap="innerHTML"
+             hx-trigger="forgeNormalizePreviewChanged from:body"></div>
+
+        <div id="normalize-preview-box">
+          <div class="muted" style="font-size:11px;padding:6px 0;">
+            Select one or more source names on the left and enter a canonical target name to preview affected shelved books.
+          </div>
+          <div style="margin-top:10px;display:flex;justify-content:flex-end;">
+            <button type="submit" class="btn btn-warn" disabled>Run Batch Normalize</button>
+          </div>
+        </div>
+      </div>
+    </aside>
+  </form>
+{{end}}
+{{end}}

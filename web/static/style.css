@@ -1567,3 +1567,136 @@ table.dense thead th.sortable.is-sorted {
   color: var(--fg0);
   font-weight: 700;
 }
+
+/* Stage 3: Library Health Lens & Normalize Entities */
+.health-chips-bar {
+  background: var(--bg-hard);
+  border-bottom: 1px solid var(--border);
+  padding: 5px 10px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.health-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 7px;
+  font-size: 11px;
+  color: var(--fg3);
+  background: var(--bg0);
+  border: 1px solid var(--bg2);
+  border-radius: 2px;
+  white-space: nowrap;
+}
+
+.health-chip:hover {
+  color: var(--fg0);
+  background: var(--bg1);
+  border-color: var(--bg3);
+}
+
+.health-chip.active {
+  color: var(--fg0);
+  background: var(--bg1);
+  border-color: var(--yellow);
+  font-weight: 600;
+}
+
+.health-unprobed-bar {
+  background: rgba(215, 153, 33, 0.12);
+  border-bottom: 1px solid var(--yellow-dim);
+  color: var(--yellow);
+  padding: 4px 10px;
+  font-size: 11px;
+}
+
+.inline-check-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  color: var(--fg3);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.normalize-split {
+  flex: 1;
+  display: grid;
+  grid-template-columns: 1fr 380px;
+  overflow: hidden;
+  min-height: 0;
+}
+
+.normalize-list-pane {
+  overflow-y: auto;
+  border-right: 1px solid var(--border);
+}
+
+.normalize-action-pane {
+  overflow-y: auto;
+  padding: 10px 12px;
+  background: var(--bg0);
+}
+
+.normalize-table .col-norm-check { width: 34px; text-align: center; }
+.normalize-table .col-norm-name { width: auto; color: var(--fg0); }
+.normalize-table .col-norm-count { width: 64px; text-align: right; color: var(--aqua); }
+.normalize-table .col-norm-action { width: 92px; text-align: right; }
+
+.entity-variant-row {
+  background: rgba(250, 189, 47, 0.05);
+}
+
+.normalize-preview-stats {
+  padding: 6px 8px;
+  background: var(--bg0);
+  border: 1px solid var(--border);
+  border-radius: 2px;
+  margin-bottom: 8px;
+}
+
+.normalize-sample-list {
+  max-height: 220px;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  background: var(--bg0);
+  border-radius: 2px;
+  padding: 6px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.normalize-sample-row {
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 5px;
+}
+
+.normalize-sample-row:last-child {
+  border-bottom: none;
+  padding-bottom: 0;
+}
+
+.normalize-sample-title {
+  color: var(--fg0);
+  font-weight: 600;
+  font-size: 11px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+@media (max-width: 960px) {
+  .normalize-split {
+    grid-template-columns: 1fr;
+    grid-template-rows: 1fr auto;
+  }
+  .normalize-list-pane {
+    border-right: none;
+    border-bottom: 1px solid var(--border);
+  }
+}

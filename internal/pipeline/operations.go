@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/waywalkerxp/forgego/internal/identity"
 	"github.com/waywalkerxp/forgego/internal/media"
 	"github.com/waywalkerxp/forgego/internal/store"
 )
@@ -42,6 +43,22 @@ type ConvertSnapshot struct {
 	Disposition store.Disposition `json:"disposition,omitempty"`
 }
 
+// NormalizeSnapshot captures both file path and embedded tags for a batch normalize mutation.
+type NormalizeSnapshot struct {
+	Path         string         `json:"path"`
+	RelativePath string         `json:"relative_path"`
+	Tags         media.Metadata `json:"tags"`
+}
+
+// NormalizeFailureSnapshot records an isolated per-book normalization failure in operations_log.
+type NormalizeFailureSnapshot struct {
+	Path         string `json:"path"`
+	RelativePath string `json:"relative_path"`
+	Kind         string `json:"kind"`
+	Target       string `json:"target"`
+	Error        string `json:"error"`
+}
+
 // RevertOperation reverts a recorded operation from operations_log using its
 // before_json and after_json snapshots, stamps reverted_at on the original
 // record, and appends a forward revert audit entry.
@@ -63,6 +80,8 @@ func (p *Pipeline) RevertOperation(ctx context.Context, opID int64) (store.Opera
 		revertBefore, revertAfter, err = p.revertTagWrite(ctx, op)
 	case store.OperationConvert:
 		revertBefore, revertAfter, err = p.revertConvert(ctx, op)
+	case store.OperationNormalize:
+		revertBefore, revertAfter, err = p.revertNormalize(ctx, op)
 	default:
 		return store.Operation{}, fmt.Errorf("%w: operation type %q", ErrNotRevertible, op.Operation)
 	}
@@ -221,6 +240,64 @@ func (p *Pipeline) revertConvert(ctx context.Context, op store.Operation) (strin
 	}
 
 	return op.AfterJSON, op.BeforeJSON, nil
+}
+
+func (p *Pipeline) revertNormalize(ctx context.Context, op store.Operation) (string, string, error) {
+	var before, after NormalizeSnapshot
+	if err := json.Unmarshal([]byte(op.BeforeJSON), &before); err != nil {
+		return "", "", fmt.Errorf("decoding normalize before_json: %w", err)
+	}
+	if err := json.Unmarshal([]byte(op.AfterJSON), &after); err != nil {
+		return "", "", fmt.Errorf("decoding normalize after_json: %w", err)
+	}
+	if before.Path == "" || after.Path == "" {
+		return "", "", fmt.Errorf("%w: normalize snapshot missing path", ErrNotRevertible)
+	}
+
+	currentPath := after.Path
+	if filepath.Clean(after.Path) != filepath.Clean(before.Path) {
+		if err := moveLibraryFileSafely(after.Path, before.Path); err != nil {
+			return "", "", fmt.Errorf("moving %q back to %q: %w", after.Path, before.Path, err)
+		}
+		if p.cfg.Paths.LibraryDir != "" {
+			afterDir := filepath.Dir(after.Path)
+			beforeDir := filepath.Dir(before.Path)
+			if filepath.Clean(afterDir) != filepath.Clean(beforeDir) {
+				if !dirHasAudioFiles(afterDir) {
+					_ = os.Remove(identity.SidecarPath(afterDir))
+				}
+				removeEmptyParents(afterDir, p.cfg.Paths.LibraryDir)
+			}
+			_ = identity.WriteSidecar(beforeDir, op.ForgeID)
+		}
+		currentPath = before.Path
+	}
+
+	patch := media.PatchFromMetadata(before.Tags)
+	prevMeta, restoredMeta, err := media.WriteTags(ctx, currentPath, patch, p.cfg.Safety.SafeTagWrites)
+	if err != nil {
+		return "", "", fmt.Errorf("restoring tags on %q: %w", currentPath, err)
+	}
+
+	if book, err := p.store.GetBook(ctx, op.ForgeID); err == nil {
+		applyMetadataToBook(&book, restoredMeta)
+		if before.RelativePath != "" {
+			book.RelativePath = before.RelativePath
+		} else {
+			book.RelativePath = p.relativePath(currentPath)
+		}
+		if st, statErr := os.Stat(currentPath); statErr == nil {
+			book.FileSize = st.Size()
+			book.FileMtime = st.ModTime().Unix()
+		}
+		if _, err := p.store.UpdateBook(ctx, book); err != nil {
+			return "", "", fmt.Errorf("syncing book after normalize revert: %w", err)
+		}
+	}
+
+	beforeBytes := mustJSON(NormalizeSnapshot{Path: after.Path, RelativePath: after.RelativePath, Tags: prevMeta})
+	afterBytes := mustJSON(NormalizeSnapshot{Path: currentPath, RelativePath: before.RelativePath, Tags: restoredMeta})
+	return beforeBytes, afterBytes, nil
 }
 
 func mustJSON(v any) string {

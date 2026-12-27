@@ -395,6 +395,9 @@ func (p *Pipeline) ensureLibraryFolderIndexed(ctx context.Context, occupiedDir s
 	}
 
 	format := strings.TrimPrefix(strings.ToLower(filepath.Ext(primary)), ".")
+	hasCoverVal := primaryInfo.Artwork != nil || media.HasFolderCover(occupiedDir)
+	chapterCountVal := primaryInfo.ChapterCount
+	trackCountVal := max(1, len(audioFiles))
 	if prev, err := p.store.GetBook(ctx, forgeID); err == nil {
 		prev.Fingerprint = fp
 		prev.RelativePath = rel
@@ -406,6 +409,9 @@ func (p *Pipeline) ensureLibraryFolderIndexed(ctx context.Context, occupiedDir s
 		prev.TagStamped = tagStamped || prev.TagStamped
 		prev.FileSize = fileSize
 		prev.FileMtime = fileMtime
+		prev.HasCover = &hasCoverVal
+		prev.ChapterCount = &chapterCountVal
+		prev.TrackCount = &trackCountVal
 		applyMetadataToBook(&prev, meta)
 		if updated, updErr := p.store.UpdateBook(ctx, prev); updErr == nil {
 			return updated, true
@@ -425,6 +431,9 @@ func (p *Pipeline) ensureLibraryFolderIndexed(ctx context.Context, occupiedDir s
 		TagStamped:   tagStamped,
 		FileSize:     fileSize,
 		FileMtime:    fileMtime,
+		HasCover:     &hasCoverVal,
+		ChapterCount: &chapterCountVal,
+		TrackCount:   &trackCountVal,
 	}
 	applyMetadataToBook(&libBook, meta)
 	if strings.TrimSpace(libBook.Title) == "" {

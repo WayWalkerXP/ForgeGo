@@ -211,9 +211,20 @@ func (p *Pipeline) syncOneLibraryFolder(
 			prev.BitrateKbps > 0 &&
 			prev.Channels > 0 &&
 			(strings.TrimSpace(prev.Author) != "" || strings.TrimSpace(prev.Title) != "") {
+			needsUpdate := false
 			if prev.RelativePath != relPath || prev.Disposition != store.DispositionShelved {
 				prev.RelativePath = relPath
 				prev.Disposition = store.DispositionShelved
+				needsUpdate = true
+			}
+			if prev.HasCover == nil || prev.ChapterCount == nil || prev.TrackCount == nil {
+				hc, cc, tc := inspectBookHealthFast(ctx, cand.dir, cand.primaryFile, len(cand.files))
+				prev.HasCover = hc
+				prev.ChapterCount = cc
+				prev.TrackCount = tc
+				needsUpdate = true
+			}
+			if needsUpdate {
 				if _, err := p.store.UpdateBook(ctx, prev); err != nil {
 					return libraryFolderResult{forgeID: sidecarID, outcome: "skipped", warning: fmt.Sprintf("updating moved book %s: %v", sidecarID, err)}
 				}
@@ -278,6 +289,16 @@ func (p *Pipeline) syncOneLibraryFolder(
 	}
 
 	format := strings.TrimPrefix(strings.ToLower(filepath.Ext(cand.primaryFile)), ".")
+	hasCoverVal := primaryInfo.Artwork != nil || media.HasFolderCover(cand.dir)
+	chapterCountVal := primaryInfo.ChapterCount
+	trackCountVal := max(1, len(cand.files))
+	if primaryInfo.DurationSec <= 0 {
+		// If ffprobe failed, fall back to pure-Go MP4 inspection when possible.
+		if hc, cc, ok := media.InspectMP4ContainerHealth(cand.primaryFile); ok {
+			hasCoverVal = hc
+			chapterCountVal = cc
+		}
+	}
 
 	if prev, err := p.store.GetBook(ctx, forgeID); err == nil {
 		prev.Fingerprint = fp
@@ -290,6 +311,9 @@ func (p *Pipeline) syncOneLibraryFolder(
 		prev.TagStamped = tagStamped || prev.TagStamped
 		prev.FileSize = fileSize
 		prev.FileMtime = fileMtime
+		prev.HasCover = &hasCoverVal
+		prev.ChapterCount = &chapterCountVal
+		prev.TrackCount = &trackCountVal
 		applyMetadataToBook(&prev, meta)
 		if _, err := p.store.UpdateBook(ctx, prev); err != nil {
 			return libraryFolderResult{forgeID: forgeID, outcome: "skipped", warning: fmt.Sprintf("updating %s: %v", relPath, err)}
@@ -309,6 +333,9 @@ func (p *Pipeline) syncOneLibraryFolder(
 		TagStamped:   tagStamped,
 		FileSize:     fileSize,
 		FileMtime:    fileMtime,
+		HasCover:     &hasCoverVal,
+		ChapterCount: &chapterCountVal,
+		TrackCount:   &trackCountVal,
 	}
 	applyMetadataToBook(&book, meta)
 	if _, err := p.store.CreateBook(ctx, book); err != nil {

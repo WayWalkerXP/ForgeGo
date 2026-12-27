@@ -518,15 +518,17 @@ func (s *Server) saveBookMetadata(ctx context.Context, forgeID string, req BookM
 			if embErr := media.EmbedCover(ctx, filePath, imgData, s.cfg.Safety.SafeTagWrites); embErr != nil {
 				return store.Book{}, &op, fmt.Errorf("tags saved, but embedding Audible cover failed: %w", embErr)
 			}
-			// Refresh file_size/file_mtime after embedding cover.
+			// Refresh file_size/file_mtime and has_cover after embedding cover.
 			if refreshed, getErr := s.store.GetBook(ctx, book.ForgeID); getErr == nil {
 				if st, statErr := os.Stat(filePath); statErr == nil {
 					refreshed.FileSize = st.Size()
 					refreshed.FileMtime = st.ModTime().Unix()
-					refreshed.CoverURL = coverURL
-					refreshed.UseAudibleCover = false
-					_, _ = s.store.UpdateBook(ctx, refreshed)
 				}
+				hc := true
+				refreshed.HasCover = &hc
+				refreshed.CoverURL = coverURL
+				refreshed.UseAudibleCover = false
+				_, _ = s.store.UpdateBook(ctx, refreshed)
 			}
 		}
 

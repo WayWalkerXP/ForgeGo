@@ -12,7 +12,9 @@
     {{if .HasPendingProp}}<span class="badge badge-pending" style="margin-left:3px;" title="Pending AI proposal in Review Inbox">review</span>{{end}}
   </td>
   <td class="col-author" title="{{.Author}}">{{.Author}}</td>
-  <td class="col-title" title="{{.Title}}">{{.Title}}</td>
+  <td class="col-title" title="{{if .DriftHint}}{{.Title}} — {{.DriftHint}}{{else}}{{.Title}}{{end}}">
+    {{.Title}}{{if .DriftHint}} <span class="badge badge-pending" title="{{.DriftHint}}">drift</span>{{end}}
+  </td>
   <td class="col-series" title="{{.SeriesDisplay}}">{{.SeriesDisplay}}</td>
   <td class="col-fmt">{{.Format}}</td>
   <td class="col-audio" title="Bitrate (kbps) / Channels">{{.AudioDisplay}}</td>

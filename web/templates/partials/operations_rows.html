@@ -15,12 +15,14 @@
   <td>
     {{if .Reverted}}
       <span class="badge badge-reverted">reverted</span>
+    {{else if .Failed}}
+      <span class="badge badge-failed" {{if .ErrorText}}title="{{.ErrorText}}"{{end}}>failed</span>
     {{else}}
       <span class="badge badge-done">active</span>
     {{end}}
   </td>
   <td style="text-align: right;">
-    {{if and (not .Reverted) (ne .Operation "revert")}}
+    {{if and (not .Reverted) (not .Failed) (ne .Operation "revert")}}
       <button class="btn btn-xs btn-warn"
               hx-post="/ui/operations/{{.ID}}/revert"
               hx-target="#operations-table-body"

@@ -90,7 +90,10 @@ The Web UI is served at `http://<host>:<port>/` with a **Gruvbox Dark** default 
 
 ### Views & Keyboard Shortcuts
 1. **Incoming (`/`) & Library (`/library`):**
-   - **Library Lens Bar:** Single-row segmented lens switcher inside the Library toolbar (`All Books`, `?lens=all`) built to host future management lenses while keeping `#mini-player` outside swapped regions so playback continues uninterrupted.
+   - **Library Lens Bar:** Single-row segmented lens switcher inside the Library toolbar (**All Books** `?lens=all` | **Health** `?lens=health`) while keeping `#mini-player` outside swapped regions so playback continues uninterrupted.
+   - **Library Health Lens (`?lens=health`):**
+     - **Audit Issues (Read-Only):** Compact filter chips with live counts for **Missing Cover**, **Non-M4B / Multi-file**, **Unchaptered M4B**, **Missing Narrator**, **Missing Series / Sparse**, and DB-driven **Path Drift** (comparing stored SQLite paths against `naming.go` rules with zero library disk walks). Reuses the dense book table, pagination, edit modal, and sampling player. (Run **Sync Library** once after upgrading to backfill cover/chapter flags for pre-existing rows.)
+     - **Normalize Entities (Batch Rename / Merge):** Switch between **Authors**, **Series**, and **Narrators**, filter or show near-duplicate variant clusters (normalizing case, punctuation, whitespace, apostrophes, `&`, and initial spacing such as `"J.R.R. Tolkien"` vs `"J. R. R. Tolkien"`), multi-select source names, enter the canonical target name, and review the exact affected-book & move preview before running. Executes as a background `library_batch_normalize` job (streaming live progress to the header **Jobs** pill) with per-book pre-flight writability checks, embedded tag writes, collision-safe canonical moves, empty-parent pruning strictly below `library_dir`, `operations_log` audit entries (with one-click **Revert**), and per-book fault isolation.
    - Information-dense `26px` monospace table (`FORGE_ID` prefix, status badge, author, title, series, format, duration, ASIN, and per-book **▶** sampling player, **Edit**, **Audible**, and **AI** actions).
    - **Audiobook Sampling Player (`▶`):** Streams audio over HTTP Range requests (`GET /api/audio/{id}`) with `-15s` / `+15s` skip and `1x` / `1.5x` / `2x` speed controls. Opens in a floating Document Picture-in-Picture window when supported, or falls back to a persistent bottom-right mini-player that stays active across table updates and metadata edits.
    - **Single-File Upload Modal (`Upload` on Incoming):** Drag-and-drop or browse for one or more single-file audiobooks (`.m4b`, `.m4a`, `.mp3`, `.flac`, `.ogg`, `.opus`, `.aac`). Files stream sequentially with per-file progress bars, reject folder drops and unsupported extensions inline, auto-suffix filename collisions instead of overwriting, and refresh the Incoming table automatically.
@@ -108,7 +111,7 @@ The Web UI is served at `http://<host>:<port>/` with a **Gruvbox Dark** default 
    - Shortcuts: `j` / `k` next/previous proposal, `a` Approve & Apply (including any inline edits you typed), `r` Reject, `u` Revert an applied proposal, `d` Acknowledge & Clear.
 3. **Jobs & History (`/jobs`):**
    - **Live Job Queue:** Real-time SSE progress bars (`queued`/`running`/`done`/`failed`/`cancelled`), per-book progress, `Started` / `End` / live `Duration`, error details, and **Cancel** buttons.
-   - **Operations History:** Audit trail of every `tag_write`, `move`, `convert`, `ai_apply`, and `revert` operation with one-click **Revert**.
+   - **Operations History:** Audit trail of every `tag_write`, `move`, `convert`, `ai_apply`, `normalize`, `normalize_failed`, and `revert` operation with one-click **Revert** on succeeded mutations.
 4. **Archive (`/archive`):**
    - Lists converted original files/folders (and processed `.zip`/`.tar` archives) sitting in `paths.archive_dir` alongside their matched shelved Library book.
    - Confirms on-disk existence of the shelved copy (**✓ Shelved** / **Missing on Disk** / **Not Shelved**) and verifies `.m4b` container integrity via pure-Go ISO-BMFF structural checks (**✓ Valid M4B** / **✕ Invalid M4B**).
@@ -217,6 +220,7 @@ Every mutation writes `before_json` and `after_json` snapshots to `operations_lo
 - **`tag_write` / `ai_apply`:** Restores every previous tag value on disk via safe copy-verify-rename and syncs SQLite book metadata.
 - **`move` (shelve):** Atomically moves the file back to its pre-shelve path, cleans up empty library directories, and restores previous SQLite `relative_path` and `disposition`.
 - **`convert`:** Restores the archived original from `archive_dir` back to `incoming_dir` and removes the converted output.
+- **`normalize`:** Restores the book's previous embedded tags and moves the file back to its pre-normalization path (pruning any empty canonical folders left behind).
 
 Reverting stamps `reverted_at` on the original record (preventing double-revert) and appends a new `operation="revert"` audit entry.
 
@@ -244,6 +248,10 @@ All JSON endpoints live under `http://<host>:<port>/api`:
 | `POST /api/jobs/{id}/cancel` | Cancel an active/queued job |
 | `POST /api/pipeline/scan` | Enqueue an incoming directory scan job |
 | `POST /api/pipeline/run` | Enqueue a full pipeline run (`?skip_settle=true` optional) |
+| `GET /api/library/health` | Live read-only Health lens issue counts (optional `?issue=` to list matching shelved books) |
+| `GET /api/library/entities` | List distinct shelved Authors, Series, or Narrators with near-duplicate grouping (`?kind=`, `?q=`, `?duplicates=true`) |
+| `POST /api/library/normalize/preview` | Preview affected shelved books and canonical path moves for a batch entity rename/merge |
+| `POST /api/library/normalize` | Enqueue a background `library_batch_normalize` job |
 | `GET /api/operations` | List operations (`?forge_id=`, `?limit=`) |
 | `POST /api/operations/{id}/revert` | Revert a recorded operation |
 | `GET /api/settings` | Redacted AI/Audible settings and secret-configured flags |

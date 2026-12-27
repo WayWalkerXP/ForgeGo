@@ -643,6 +643,51 @@
     setTracksResetFlag(true);
   };
 
+  // --- Stage 3B: Normalize Entities Helpers ---
+  let normalizePreviewTimer = null;
+  window.forgeNormalizeTriggerPreview = function () {
+    if (normalizePreviewTimer) {
+      clearTimeout(normalizePreviewTimer);
+    }
+    normalizePreviewTimer = setTimeout(function () {
+      document.body.dispatchEvent(new CustomEvent("forgeNormalizePreviewChanged"));
+    }, 120);
+  };
+
+  window.forgeNormalizeUseTarget = function (name) {
+    const targetInput = document.getElementById("normalize-target");
+    if (targetInput) {
+      targetInput.value = name || "";
+      targetInput.focus();
+      window.forgeNormalizeTriggerPreview();
+    }
+  };
+
+  window.forgeNormalizeSelectGroup = function (simKey, suggestedTarget) {
+    const tbody = document.getElementById("normalize-entity-tbody");
+    if (!tbody || !simKey) return;
+    tbody.querySelectorAll("tr[data-sim-key]").forEach(function (row) {
+      if (row.dataset.simKey === simKey) {
+        const cb = row.querySelector(".norm-source-check");
+        if (cb) cb.checked = true;
+      }
+    });
+    const targetInput = document.getElementById("normalize-target");
+    if (targetInput && suggestedTarget) {
+      targetInput.value = suggestedTarget;
+    }
+    window.forgeNormalizeTriggerPreview();
+  };
+
+  window.forgeNormalizeToggleVisible = function (masterCb) {
+    const tbody = document.getElementById("normalize-entity-tbody");
+    if (!tbody || !masterCb) return;
+    tbody.querySelectorAll(".norm-source-check").forEach(function (cb) {
+      cb.checked = masterCb.checked;
+    });
+    window.forgeNormalizeTriggerPreview();
+  };
+
   window.forgeOpenKeysModal = function () {
     if (modalBusy) return;
     const modalRoot = document.getElementById("modal-root");
