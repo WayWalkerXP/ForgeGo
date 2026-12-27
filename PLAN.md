@@ -27,8 +27,9 @@ ForgeGo 0.2 completes the `Incoming` ingest workflow and introduces library-wide
 
 Migrations continue sequentially from `0008_duplicate_upgrade_options.sql`:
 - **`0009_incoming_track_overrides.sql`** (Stage 1B) — Staged track numbers and chapter titles for incoming folder books.
-- **`0010_library_duplicates.sql`** (Stage 4A) — Duplicate candidate groups, members, scoring metadata, and ignored pairs.
-- **`0011_series_tracking.sql`** (Stage 6) — Watched series state, cached Audible catalog entries, and ignored missing entries.
+- **`0010_library_health_and_normalize.sql`** (Stage 3) — Health flags/indexes on `books` and expanded 0.2 `jobs` / `operations_log` types.
+- **`0011_library_duplicates.sql`** (Stage 4A) — Duplicate candidate groups, members, scoring metadata, and ignored pairs.
+- **`0012_series_tracking.sql`** (Stage 6) — Watched series state, cached Audible catalog entries, and ignored missing entries.
 
 ---
 
@@ -123,9 +124,9 @@ Surface metadata/file hygiene issues and normalize inconsistent Author, Series, 
 Split into two sub-stages to tune matching accuracy before enabling file removal.
 
 ### Stage 4A: Read-Only Scanner & `Duplicates` Lens
-- **Schema (`0010_library_duplicates.sql`):**
-  - `duplicate_groups(id, match_tier, confidence, recommended_book_id, recommend_reason, status, created_at, updated_at)`
-  - `duplicate_group_members(group_id, book_id, duration_delta_pct)`
+- **Schema (`0011_library_duplicates.sql`):**
+  - `duplicate_groups(id, match_tier, match_reason, confidence, recommended_book_id, recommend_reason, status, created_at, updated_at)`
+  - `duplicate_group_members(group_id, book_id, duration_delta_pct, keep_score)`
   - `duplicate_ignored_pairs(book_id_a, book_id_b, created_at)` (enforcing `book_id_a < book_id_b`)
 - **Backend (`internal/pipeline/duplicates.go`, `internal/jobs/`):**
   - Background job (`library_duplicate_scan`) running tiered detection across shelved books:
@@ -140,7 +141,7 @@ Split into two sub-stages to tune matching accuracy before enabling file removal
 ### Stage 4B: Disposition Actions
 - **Backend (`internal/api/`, `internal/pipeline/`):**
   - Reuse `archive_manage.go`, `delete.go`, and `shelve_collision.go` / `0008_duplicate_upgrade_options.sql` logic to expose immediate library disposition actions:
-    - **Keep Winner / Archive Loser** (primary action — routes loser into existing Archive safety net).
+    - **Keep Winner / Move Loser to Holding (`archive_dir`)** (primary action — routes loser into the Holding → Archive safety net; note the former Archive tab was renamed **Holding** with `Archive` and `Duplicates` lenses).
     - **Keep Winner / Delete Loser** (explicit confirmation via `delete_confirm_modal`).
     - **Keep Winner's Audio + Pull Loser's Metadata/Cover** (transplant metadata/cover, rewrite tags, re-verify canonical path, then archive/delete loser).
     - **Keep Both (Ignore Pair)** (persists to `duplicate_ignored_pairs` and dismisses candidate).

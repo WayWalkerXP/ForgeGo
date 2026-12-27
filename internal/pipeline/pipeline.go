@@ -79,6 +79,7 @@ type Pipeline struct {
 	scanMu      sync.Mutex
 	uploadMu    sync.Mutex
 	normalizeMu sync.Mutex
+	dupScanMu   sync.Mutex
 
 	archMu         sync.Mutex
 	archMatchCache map[string]cachedArchiveMatch

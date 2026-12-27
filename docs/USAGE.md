@@ -90,7 +90,11 @@ The Web UI is served at `http://<host>:<port>/` with a **Gruvbox Dark** default 
 
 ### Views & Keyboard Shortcuts
 1. **Incoming (`/`) & Library (`/library`):**
-   - **Library Lens Bar:** Single-row segmented lens switcher inside the Library toolbar (**All Books** `?lens=all` | **Health** `?lens=health`) while keeping `#mini-player` outside swapped regions so playback continues uninterrupted.
+   - **Library Lens Bar:** Single-row segmented lens switcher inside the Library toolbar (**All Books** `?lens=all` | **Duplicates** `?lens=duplicates` | **Health** `?lens=health`) while keeping `#mini-player` outside swapped regions so playback continues uninterrupted.
+   - **Library Duplicates Lens (`?lens=duplicates` — Read-Only Scanner):**
+     - Distinct from the **Holding → Duplicates** view (which manages files set aside in `duplicates_dir`), the Library **Duplicates** lens scans active shelved books in `library_dir` via a background `library_duplicate_scan` job (**Run Scan** button).
+     - Filters groups by **All**, **Exact / ASIN** (Tier 1: identical fingerprint, matching ASIN, or exact normalized Author + Title), and **Fuzzy** (Tier 2: stripped subtitle/edition/series-prefix matching weighted by runtime delta, flagging large runtime deltas for abridged/alternate-narrator/omnibus review).
+     - Displays side-by-side read-only comparison cards with automatic **★ Recommended Keep** scoring (`M4B > MP3/multi-file > chaptered > higher bitrate > cover/metadata`), runtime delta %, **▶ Sample** audio playback, and **Inspect…** (`book_modal`). Destructive disposition actions are intentionally deferred to Stage 4B.
    - **Library Health Lens (`?lens=health`):**
      - **Audit Issues (Read-Only):** Compact filter chips with live counts for **Missing Cover**, **Non-M4B / Multi-file**, **Unchaptered M4B**, **Missing Narrator**, **Missing Series**, **Sparse Metadata** (missing ASIN, year, author, title, or series `#`), and DB-driven **Path Drift** (comparing stored SQLite paths against `naming.go` rules with zero library disk walks). Each row shows compact reason pills (`no cover`, `0 ch`, `no narrator`, `no series`, `no asin`, `no year`, `drift`, etc.) while reusing the dense book table, pagination, edit modal, and sampling player. (Run **Sync Library** once after upgrading to backfill cover/chapter flags for pre-existing rows.)
      - **Normalize Entities (Batch Rename / Merge):** Switch between **Authors**, **Series**, and **Narrators**, filter or show near-duplicate variant clusters (normalizing case, punctuation, whitespace, apostrophes, `&`, and initial spacing such as `"J.R.R. Tolkien"` vs `"J. R. R. Tolkien"`), multi-select source names, enter the canonical target name, and review the exact affected-book & move preview before running. Executes as a background `library_batch_normalize` job (streaming live progress to the header **Jobs** pill) with per-book pre-flight writability checks, embedded tag writes, collision-safe canonical moves, empty-parent pruning strictly below `library_dir`, `operations_log` audit entries (with one-click **Revert**), and per-book fault isolation.
@@ -253,6 +257,8 @@ All JSON endpoints live under `http://<host>:<port>/api`:
 | `GET /api/library/entities` | List distinct shelved Authors, Series, or Narrators with near-duplicate grouping (`?kind=`, `?q=`, `?duplicates=true`) |
 | `POST /api/library/normalize/preview` | Preview affected shelved books and canonical path moves for a batch entity rename/merge |
 | `POST /api/library/normalize` | Enqueue a background `library_batch_normalize` job |
+| `GET /api/library/duplicates` | List read-only retroactive duplicate candidate groups (`?tier=all\|exact\|fuzzy`, `?q=`, `?limit=`, `?offset=`) |
+| `POST /api/library/duplicates/scan` | Enqueue a background `library_duplicate_scan` job across shelved library books |
 | `GET /api/operations` | List operations (`?forge_id=`, `?limit=`) |
 | `POST /api/operations/{id}/revert` | Revert a recorded operation |
 | `GET /api/settings` | Redacted AI/Audible settings and secret-configured flags |
