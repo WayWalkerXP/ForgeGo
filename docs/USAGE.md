@@ -90,7 +90,11 @@ The Web UI is served at `http://<host>:<port>/` with a **Gruvbox Dark** default 
 
 ### Views & Keyboard Shortcuts
 1. **Incoming (`/`) & Library (`/library`):**
-   - **Library Lens Bar:** Single-row segmented lens switcher inside the Library toolbar (**All Books** `?lens=all` | **Duplicates** `?lens=duplicates` | **Health** `?lens=health`) while keeping `#mini-player` outside swapped regions so playback continues uninterrupted.
+   - **Library Lens Bar:** Single-row segmented lens switcher inside the Library toolbar (**All Books** `?lens=all` | **Series** `?lens=series` | **Duplicates** `?lens=duplicates` | **Health** `?lens=health`) while keeping `#mini-player` outside swapped regions so playback continues uninterrupted.
+   - **Library Series Lens (`?lens=series` — Offline Grouping & Internal Gap Detection):**
+     - Groups active shelved books with a non-empty `Series` tag strictly from SQLite (zero external API calls), parsing standard integers (`1`, `03`, `Book 2`, `Vol. 4`, `#5`, `2 of 5`), omnibus/box-set ranges (`1-3`, `1–3`, `Books 1-3`, `1 to 3`, `1, 2, 3`, `1-3, 4` covering every slot in the range with zero false gaps), `.5` novellas and `0` prequels (excluded from integer gap alerts), duplicate editions, and unnumbered entries.
+     - Filter chips with live counts (**All Series**, **Has Gaps**, **Complete**), search by series name or contributing author, sort (**Name A–Z**, **Most Gaps**, **Owned Count**), and a compact **Show .5 / 0 novellas & prequels** toggle.
+     - Clicking any series row lazy-loads its books in sequence order interleaved with subtle **`Missing: Book N`** slot rows (catching both leading and middle gaps), with per-book **`▶`** sampling playback and **`Edit`** (`book_modal`) buttons that refresh the expanded series inline as soon as you fix a typo or missing sequence number.
    - **Library Duplicates Lens (`?lens=duplicates` — Retroactive Scanner & Disposition):**
      - Distinct from the **Holding → Duplicates** view (which manages files set aside in `duplicates_dir`), the Library **Duplicates** lens scans active shelved books in `library_dir` via a background `library_duplicate_scan` job (**Run Scan** button).
      - Filters groups by **All**, **Exact / ASIN** (Tier 1: identical fingerprint, matching ASIN, or exact normalized Author + Title), **Fuzzy** (Tier 2: stripped subtitle/edition/series-prefix matching weighted by runtime delta, flagging large runtime deltas for abridged/alternate-narrator/omnibus review), and **Ignored (N)** (pairs marked **Not Duplicates**, with one-click **Un-ignore**).
@@ -263,6 +267,8 @@ All JSON endpoints live under `http://<host>:<port>/api`:
 | `GET /api/library/entities` | List distinct shelved Authors, Series, or Narrators with near-duplicate grouping (`?kind=`, `?q=`, `?duplicates=true`) |
 | `POST /api/library/normalize/preview` | Preview affected shelved books and canonical path moves for a batch entity rename/merge |
 | `POST /api/library/normalize` | Enqueue a background `library_batch_normalize` job |
+| `GET /api/library/series` | List offline grouped shelved series summaries with gap counts (`?status=all\|has_gaps\|complete`, `?q=`, `?sort=name\|gaps\|owned`, `?limit=`, `?offset=`) |
+| `GET /api/library/series/{key}` | Return one series summary with naturally ordered owned books interleaved with synthetic missing integer slots (`?novellas=1\|0`) |
 | `GET /api/library/duplicates` | List retroactive duplicate candidate groups or ignored pairs (`?tier=all\|exact\|fuzzy\|ignored`, `?q=`, `?limit=`, `?offset=`) |
 | `POST /api/library/duplicates/scan` | Enqueue a background `library_duplicate_scan` job across shelved library books |
 | `POST /api/library/duplicates/groups/{id}/move-holding` | Move losing duplicate copy safely to Holding → Duplicates (`duplicates_dir`) and reconcile group |

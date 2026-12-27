@@ -147,14 +147,14 @@ func TestStage2_LibraryLensShellAndMiniPlayerIsolation(t *testing.T) {
 			}
 		}
 
-		// Stage 4A renders All Books + Duplicates + Health lenses (no disabled/dead placeholder lenses for later stages).
+		// Stage 5 renders All Books + Series + Duplicates + Health lenses in final 0.2 order.
 		lensBarStart := strings.Index(html, `<div class="lens-bar"`)
 		lensBarEnd := strings.Index(html[lensBarStart:], `</div>`)
 		lensBarHTML := html[lensBarStart : lensBarStart+lensBarEnd]
-		if got := strings.Count(lensBarHTML, `class="lens-seg`); got != 3 {
-			t.Errorf("GET %s lens count = %d, want 3 (All Books + Duplicates + Health)\nlens bar:\n%s", path, got, lensBarHTML)
+		if got := strings.Count(lensBarHTML, `class="lens-seg`); got != 4 {
+			t.Errorf("GET %s lens count = %d, want 4 (All Books + Series + Duplicates + Health)\nlens bar:\n%s", path, got, lensBarHTML)
 		}
-		for _, lbl := range []string{`>Duplicates</a>`, `>Health</a>`} {
+		for _, lbl := range []string{`>Series</a>`, `>Duplicates</a>`, `>Health</a>`} {
 			if !strings.Contains(lensBarHTML, lbl) {
 				t.Errorf("GET %s lens bar missing %s\nlens bar:\n%s", path, lbl, lensBarHTML)
 			}

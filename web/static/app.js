@@ -721,6 +721,62 @@
     }
   };
 
+  // --- Stage 5: Series Lens Lazy Expansion & Open-Row Persistence ---
+  function syncOpenSeriesInput() {
+    const input = document.getElementById("series-open-keys");
+    if (!input) return;
+    const keys = [];
+    document.querySelectorAll(".series-card.is-open").forEach(function (card) {
+      const urlKey = card.getAttribute("data-series-url-key");
+      if (urlKey) keys.push(urlKey);
+    });
+    input.value = keys.join("|");
+  }
+
+  window.forgeToggleSeriesRow = function (rowEl) {
+    if (!rowEl) return;
+    const card = rowEl.closest(".series-card");
+    if (!card) return;
+    const body = card.querySelector(".series-expand-body");
+    const caret = rowEl.querySelector(".series-caret");
+    if (!body) return;
+
+    const isOpen = card.classList.contains("is-open");
+    if (isOpen) {
+      card.classList.remove("is-open");
+      body.style.display = "none";
+      rowEl.setAttribute("aria-expanded", "false");
+      if (caret) caret.textContent = "▸";
+      syncOpenSeriesInput();
+      return;
+    }
+
+    card.classList.add("is-open");
+    body.style.display = "block";
+    rowEl.setAttribute("aria-expanded", "true");
+    if (caret) caret.textContent = "▾";
+    syncOpenSeriesInput();
+
+    const urlKey = card.getAttribute("data-series-url-key") || "";
+    if (!urlKey) return;
+    const novCb = document.getElementById("series-novellas");
+    const novFlag = novCb && novCb.checked ? "1" : "0";
+    const endpoint = "/ui/library/series/" + encodeURIComponent(urlKey) + "/books?novellas=" + novFlag;
+
+    body.innerHTML = '<div class="series-hidden-note">Loading books…</div>';
+    if (window.htmx && typeof window.htmx.ajax === "function") {
+      window.htmx.ajax("GET", endpoint, {
+        target: body,
+        swap: "innerHTML",
+      });
+    } else {
+      fetch(endpoint)
+        .then(function (r) { return r.text(); })
+        .then(function (html) { body.innerHTML = html; })
+        .catch(function () { body.innerHTML = '<div class="series-hidden-note">Failed loading series books.</div>'; });
+    }
+  };
+
   window.forgeOpenKeysModal = function () {
     if (modalBusy) return;
     const modalRoot = document.getElementById("modal-root");
@@ -845,7 +901,7 @@
     if (id === "book-search-field") {
       syncSearchPlaceholder();
       resetBookPage();
-    } else if (id === "incoming-status" || id === "book-disposition" || id === "archive-status") {
+    } else if (id === "incoming-status" || id === "book-disposition" || id === "archive-status" || id === "series-sort") {
       resetBookPage();
     }
   }, true);
