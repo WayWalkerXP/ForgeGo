@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -27,9 +28,19 @@ type Progress struct {
 // ProgressFunc receives live conversion updates.
 type ProgressFunc func(Progress)
 
+// TrackOverride specifies a staged 1-based track position and/or chapter title
+// for one input file (identified by its path relative to BookDir, or basename).
+type TrackOverride struct {
+	RelPath      string
+	TrackNumber  int
+	ChapterTitle string
+}
+
 // ConvertRequest describes a single-file or multi-track conversion into an M4B audiobook.
 type ConvertRequest struct {
 	Inputs           []string
+	BookDir          string
+	TrackOverrides   []TrackOverride
 	OutputPath       string
 	BitrateKbps      int
 	Channels         int
@@ -109,22 +120,28 @@ func ConvertToM4B(ctx context.Context, req ConvertRequest, onProgress ProgressFu
 		return ConvertResult{}, fmt.Errorf("creating output directory: %w", err)
 	}
 
+	// Reorder inputs and map explicit chapter titles using staged TrackOverrides before
+	// probing durations, writing concat list, and emitting FFmpeg chapter metadata.
+	inputs, explicitTitles := applyTrackOverrides(req.Inputs, req.BookDir, req.ChapterTitles, req.TrackOverrides)
+
 	// Probe inputs for total duration, artwork presence, primary codec, and chapter titles/boundaries.
 	totalDur := req.TotalDurationSec
-	trackDurations := make([]float64, 0, len(req.Inputs))
-	probedInfos := make([]AudioInfo, 0, len(req.Inputs))
+	trackDurations := make([]float64, 0, len(inputs))
+	probedInfos := make([]AudioInfo, 0, len(inputs))
 	var (
-		primaryInfo AudioInfo
-		hasArtwork  bool
+		primaryInfo  AudioInfo
+		artworkInput string
 	)
-	for i, in := range req.Inputs {
+	for i, in := range inputs {
 		info, err := Probe(ctx, in)
 		if err != nil {
 			return ConvertResult{}, fmt.Errorf("probing conversion input %q: %w", in, err)
 		}
 		if i == 0 {
 			primaryInfo = info
-			hasArtwork = info.Artwork != nil
+		}
+		if artworkInput == "" && info.Artwork != nil {
+			artworkInput = in
 		}
 		probedInfos = append(probedInfos, info)
 		trackDurations = append(trackDurations, info.DurationSec)
@@ -164,22 +181,22 @@ func ConvertToM4B(ctx context.Context, req ConvertRequest, onProgress ProgressFu
 		"-progress", "pipe:1",
 	}
 
-	if len(req.Inputs) == 1 {
-		args = append(args, "-i", req.Inputs[0], "-map", "0:a:0", "-map_chapters", "0")
-		if hasArtwork {
+	if len(inputs) == 1 {
+		args = append(args, "-i", inputs[0], "-map", "0:a:0", "-map_chapters", "0")
+		if artworkInput != "" {
 			args = append(args, "-map", "0:v:0", "-c:v", "copy", "-disposition:v", "attached_pic")
 		} else {
 			args = append(args, "-vn")
 		}
 	} else {
-		listPath, err := writeConcatList(req.Inputs)
+		listPath, err := writeConcatList(inputs)
 		if err != nil {
 			return ConvertResult{}, err
 		}
 		helperFiles = append(helperFiles, listPath)
 
-		chapterTitles := resolveChapterTitles(req.Inputs, req.ChapterTitles, probedInfos)
-		metaPath, err := writeChaptersMetadata(req.Inputs, trackDurations, chapterTitles)
+		chapterTitles := ResolveChapterTitles(inputs, explicitTitles, probedInfos)
+		metaPath, err := writeChaptersMetadata(inputs, trackDurations, chapterTitles)
 		if err != nil {
 			return ConvertResult{}, err
 		}
@@ -189,9 +206,9 @@ func ConvertToM4B(ctx context.Context, req ConvertRequest, onProgress ProgressFu
 			"-f", "concat", "-safe", "0", "-i", listPath,
 			"-i", metaPath,
 		)
-		if hasArtwork {
+		if artworkInput != "" {
 			args = append(args,
-				"-i", req.Inputs[0],
+				"-i", artworkInput,
 				"-map", "0:a:0",
 				"-map", "2:v:0",
 				"-c:v", "copy",
@@ -450,12 +467,91 @@ func writeConcatList(inputs []string) (string, error) {
 	return f.Name(), nil
 }
 
-// resolveChapterTitles selects the best chapter title for each input track:
+// applyTrackOverrides reconciles staged TrackOverrides against inputs (which are
+// already ordered in natural filename order), reordering inputs by TrackNumber and
+// applying any non-empty overridden chapter titles. Stale overrides not matching
+// any current input are ignored, and new inputs without overrides retain their
+// natural position.
+func applyTrackOverrides(inputs []string, bookDir string, explicitTitles []string, overrides []TrackOverride) ([]string, []string) {
+	if len(inputs) <= 1 || len(overrides) == 0 {
+		return inputs, explicitTitles
+	}
+
+	ovByRel := make(map[string]TrackOverride, len(overrides))
+	for _, ov := range overrides {
+		key := filepath.ToSlash(strings.TrimSpace(ov.RelPath))
+		if key != "" {
+			ovByRel[key] = ov
+		}
+	}
+	if len(ovByRel) == 0 {
+		return inputs, explicitTitles
+	}
+
+	type entry struct {
+		path      string
+		origIndex int
+		sortKey   int
+		title     string
+	}
+	entries := make([]entry, len(inputs))
+	for i, in := range inputs {
+		rel := filepath.Base(in)
+		if strings.TrimSpace(bookDir) != "" {
+			if r, err := filepath.Rel(bookDir, in); err == nil && r != "." && !strings.HasPrefix(r, "..") {
+				rel = filepath.ToSlash(r)
+			}
+		}
+		title := ""
+		if i < len(explicitTitles) {
+			title = strings.TrimSpace(explicitTitles[i])
+		}
+		sortKey := i + 1
+		if ov, ok := ovByRel[rel]; ok {
+			if ov.TrackNumber >= 1 {
+				sortKey = ov.TrackNumber
+			}
+			if t := strings.TrimSpace(ov.ChapterTitle); t != "" {
+				title = t
+			}
+		} else if ov, ok := ovByRel[filepath.Base(in)]; ok {
+			if ov.TrackNumber >= 1 {
+				sortKey = ov.TrackNumber
+			}
+			if t := strings.TrimSpace(ov.ChapterTitle); t != "" {
+				title = t
+			}
+		}
+		entries[i] = entry{
+			path:      in,
+			origIndex: i,
+			sortKey:   sortKey,
+			title:     title,
+		}
+	}
+
+	sort.Slice(entries, func(i, j int) bool {
+		if entries[i].sortKey != entries[j].sortKey {
+			return entries[i].sortKey < entries[j].sortKey
+		}
+		return entries[i].origIndex < entries[j].origIndex
+	})
+
+	orderedInputs := make([]string, len(entries))
+	orderedTitles := make([]string, len(entries))
+	for i, e := range entries {
+		orderedInputs[i] = e.path
+		orderedTitles[i] = e.title
+	}
+	return orderedInputs, orderedTitles
+}
+
+// ResolveChapterTitles selects the best chapter title for each input track:
 //  1. Explicit caller-supplied title if non-empty
 //  2. Embedded per-track "title" tag (e.g. "Intro", "Part 1, Chapter 1", "Chapter 2"),
 //     unless every track carries the exact same generic title matching the album name
 //  3. Filename stem fallback (and finally "Chapter N")
-func resolveChapterTitles(inputs []string, explicit []string, probed []AudioInfo) []string {
+func ResolveChapterTitles(inputs []string, explicit []string, probed []AudioInfo) []string {
 	distinctTags := make(map[string]struct{})
 	anyDiffersFromAlbum := false
 	for _, info := range probed {

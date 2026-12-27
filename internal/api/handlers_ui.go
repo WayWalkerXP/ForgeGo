@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"html/template"
 	"math"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -59,10 +61,13 @@ type bookRowVM struct {
 	ConfidenceText  string
 	TagStamped      bool
 	IsLibrary       bool
-	DuplicateOf     string
-	IsDuplicate     bool
-	PreserveBitrate bool
-	ShelfSuffix     string
+	DuplicateOf        string
+	IsDuplicate        bool
+	PreserveBitrate    bool
+	ShelfSuffix        string
+	TrackCount         int
+	IsMultiTrackFolder bool
+	HasTrackOverrides  bool
 }
 
 type duplicatePaneVM struct {
@@ -119,6 +124,7 @@ type playerVM struct {
 	Title    string
 	Author   string
 	Filename string
+	AudioSrc string
 }
 
 type deleteConfirmModalVM struct {
@@ -452,15 +458,41 @@ func (s *Server) handlePlayerUI(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+
+	audioSrc := "/api/audio/" + url.PathEscape(book.ForgeID)
 	filename := filepath.Base(book.RelativePath)
-	if audioPath, audioErr := s.resolveBookAudioFile(book); audioErr == nil {
+
+	trackRel := strings.TrimSpace(r.URL.Query().Get("track"))
+	if trackRel == "" {
+		trackRel = strings.TrimSpace(r.URL.Query().Get("rel_path"))
+	}
+	if trackRel != "" {
+		bookPath, resolveErr := s.resolveBookFilePath(book)
+		if resolveErr != nil {
+			http.NotFound(w, r)
+			return
+		}
+		_, cleanRel, trackErr := pipeline.ResolveBookTrackFile(bookPath, trackRel)
+		if trackErr != nil {
+			if errors.Is(trackErr, pipeline.ErrInvalidTrackPath) {
+				http.Error(w, "invalid track path", http.StatusBadRequest)
+				return
+			}
+			http.NotFound(w, r)
+			return
+		}
+		filename = cleanRel
+		audioSrc = audioSrc + "?track=" + strings.ReplaceAll(url.QueryEscape(cleanRel), "+", "%20")
+	} else if audioPath, audioErr := s.resolveBookAudioFile(book); audioErr == nil {
 		filename = filepath.Base(audioPath)
 	}
+
 	s.renderTemplate(w, "player", playerVM{
 		ID:       book.ForgeID,
 		Title:    bookDisplayName(book),
 		Author:   strings.TrimSpace(book.Author),
 		Filename: filename,
+		AudioSrc: audioSrc,
 	})
 }
 
@@ -1780,6 +1812,7 @@ func (s *Server) queryIncomingRows(ctx context.Context, search, searchField, sta
 	}
 	filtered := strings.TrimSpace(search) != "" || strings.TrimSpace(statusFilter) != ""
 	pendingMap, _ := s.store.PendingProposalBookIDs(ctx)
+	overrideMap, _ := s.store.IncomingTrackOverrideBookIDs(ctx)
 	threshold := s.effectiveConfig(ctx).AI.AutoApplyThreshold
 
 	// Fast SQL pagination path when no Go-computed status filter or status sort is active.
@@ -1799,6 +1832,7 @@ func (s *Server) queryIncomingRows(ctx context.Context, search, searchField, sta
 			inStatus := pipeline.IncomingStatus(b, threshold, hasPending)
 			rows = append(rows, buildBookRowVM(b, inStatus, hasPending, false))
 		}
+		s.populateIncomingFolderMeta(books, rows, overrideMap)
 		return rows, pager
 	}
 
@@ -1809,6 +1843,7 @@ func (s *Server) queryIncomingRows(ctx context.Context, search, searchField, sta
 		return nil, pager
 	}
 
+	bookByID := make(map[string]store.Book, len(books))
 	allRows := make([]bookRowVM, 0, len(books))
 	for _, b := range books {
 		_, hasPending := pendingMap[b.ForgeID]
@@ -1816,6 +1851,7 @@ func (s *Server) queryIncomingRows(ctx context.Context, search, searchField, sta
 		if statusFilter != "" && inStatus != statusFilter {
 			continue
 		}
+		bookByID[b.ForgeID] = b
 		allRows = append(allRows, buildBookRowVM(b, inStatus, hasPending, false))
 	}
 
@@ -1835,7 +1871,36 @@ func (s *Server) queryIncomingRows(ctx context.Context, search, searchField, sta
 	pager, offset := buildPagerVM(requestedPage, defaultTablePageSize, len(allRows), totalAll, filtered, "book", "books", "")
 	start := min(offset, len(allRows))
 	end := min(offset+defaultTablePageSize, len(allRows))
-	return allRows[start:end], pager
+	pageRows := allRows[start:end]
+	pageBooks := make([]store.Book, len(pageRows))
+	for i, r := range pageRows {
+		pageBooks[i] = bookByID[r.ForgeID]
+	}
+	s.populateIncomingFolderMeta(pageBooks, pageRows, overrideMap)
+	return pageRows, pager
+}
+
+func (s *Server) populateIncomingFolderMeta(books []store.Book, rows []bookRowVM, overrideMap map[string]bool) {
+	for i := range rows {
+		if i >= len(books) {
+			break
+		}
+		fullPath, err := s.resolveBookFilePath(books[i])
+		if err != nil {
+			continue
+		}
+		info, err := os.Stat(fullPath)
+		if err != nil || !info.IsDir() {
+			continue
+		}
+		_, relPaths, err := pipeline.ListFolderAudioFiles(fullPath)
+		if err != nil || len(relPaths) <= 1 {
+			continue
+		}
+		rows[i].TrackCount = len(relPaths)
+		rows[i].IsMultiTrackFolder = true
+		rows[i].HasTrackOverrides = overrideMap[rows[i].ForgeID]
+	}
 }
 
 func (s *Server) queryLibraryRows(ctx context.Context, search, searchField, disp, sortBy, sortDir string, requestedPage, totalAll int) ([]bookRowVM, pagerVM) {

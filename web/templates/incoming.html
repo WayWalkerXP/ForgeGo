@@ -24,6 +24,11 @@
   </form>
   <div class="toolbar-group">
     <div id="table-pager" class="pager-group">{{template "table_pager" .Pager}}</div>
+    <button type="button"
+            id="btn-open-upload"
+            class="btn"
+            onclick="forgeOpenUploadModal()"
+            title="Upload single-file audiobooks into incoming">Upload</button>
     {{template "keys_button"}}
   </div>
 </div>

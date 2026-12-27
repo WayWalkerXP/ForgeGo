@@ -78,9 +78,12 @@
     applyRowSelection(forgeId, false);
   };
 
-  window.openPlayer = async function (bookId) {
+  window.openPlayer = async function (bookId, relTrackPath) {
     if (!bookId) return;
-    const playerUrl = "/ui/player/" + encodeURIComponent(bookId);
+    let playerUrl = "/ui/player/" + encodeURIComponent(bookId);
+    if (relTrackPath) {
+      playerUrl += "?track=" + encodeURIComponent(relTrackPath);
+    }
 
     if ("documentPictureInPicture" in window) {
       try {
@@ -146,6 +149,493 @@
     if (rememberedForgeId) {
       applyRowSelection(rememberedForgeId, false);
     }
+  };
+
+  // --- Stage 1A: Single-File Book Upload Modal (sequential streaming XHR) ---
+  const ALLOWED_UPLOAD_EXTS = new Set([".m4b", ".m4a", ".mp3", ".flac", ".ogg", ".opus", ".aac"]);
+  let uploadQueueState = null;
+
+  function formatUploadBytes(n) {
+    if (!Number.isFinite(n) || n <= 0) return "0 B";
+    const kb = 1024;
+    const mb = kb * 1024;
+    const gb = mb * 1024;
+    if (n >= gb) return (n / gb).toFixed(2) + " GB";
+    if (n >= mb) return (n / mb).toFixed(1) + " MB";
+    if (n >= kb) return Math.round(n / kb) + " KB";
+    return n + " B";
+  }
+
+  function fileExtLower(name) {
+    const idx = name.lastIndexOf(".");
+    if (idx < 0) return "";
+    return name.slice(idx).toLowerCase();
+  }
+
+  function refreshIncomingTableAfterUpload() {
+    const tbody = document.getElementById("incoming-table-body");
+    if (tbody && window.htmx && typeof window.htmx.ajax === "function") {
+      const params = new URLSearchParams();
+      const ids = [
+        ["field", "book-search-field"],
+        ["q", "book-search"],
+        ["status", "incoming-status"],
+        ["sort", "book-sort"],
+        ["dir", "book-dir"],
+        ["page", "book-page"],
+      ];
+      ids.forEach(function (pair) {
+        const el = document.getElementById(pair[1]);
+        if (el && el.value) {
+          params.set(pair[0], el.value);
+        }
+      });
+      const qs = params.toString();
+      window.htmx.ajax("GET", "/ui/incoming/table" + (qs ? "?" + qs : ""), {
+        target: "#incoming-table-body",
+        swap: "innerHTML",
+      });
+      window.htmx.ajax("GET", "/ui/nav/counts", { swap: "none" });
+    }
+  }
+
+  function renderUploadQueue() {
+    const state = uploadQueueState;
+    if (!state) return;
+    const listEl = document.getElementById("upload-queue-list");
+    const summaryEl = document.getElementById("upload-summary-text");
+    const cancelBtn = document.getElementById("btn-cancel-uploads");
+    const closeBtn = document.getElementById("btn-close-upload-modal");
+    const headerClose = document.getElementById("btn-close-upload-x");
+    if (!listEl) return;
+
+    if (state.items.length === 0) {
+      listEl.innerHTML = '<div class="muted" style="padding:12px;text-align:center;">No files queued yet.</div>';
+    } else {
+      listEl.innerHTML = "";
+      state.items.forEach(function (item) {
+        const row = document.createElement("div");
+        row.className = "upload-item upload-item-" + item.status;
+
+        const top = document.createElement("div");
+        top.className = "upload-item-top";
+
+        const nameSpan = document.createElement("span");
+        nameSpan.className = "upload-item-name";
+        nameSpan.title = item.name;
+        nameSpan.textContent = item.finalName && item.finalName !== item.name
+          ? item.name + " -> " + item.finalName
+          : item.name;
+
+        const metaSpan = document.createElement("span");
+        metaSpan.className = "upload-item-meta";
+        const sizeLabel = item.size > 0 ? formatUploadBytes(item.size) + " · " : "";
+        metaSpan.textContent = sizeLabel + item.statusText;
+
+        top.appendChild(nameSpan);
+        top.appendChild(metaSpan);
+        row.appendChild(top);
+
+        const barRow = document.createElement("div");
+        barRow.className = "upload-item-bar";
+        const track = document.createElement("span");
+        track.className = "progress-track upload-progress-track";
+        const fill = document.createElement("span");
+        fill.className = "progress-fill" +
+          (item.status === "done" ? " is-done" : "") +
+          (item.status === "error" || item.status === "cancelled" ? " is-failed" : "");
+        fill.style.width = Math.max(0, Math.min(100, item.pct)) + "%";
+        track.appendChild(fill);
+        barRow.appendChild(track);
+
+        const pctSpan = document.createElement("span");
+        pctSpan.className = "upload-item-pct";
+        pctSpan.textContent = Math.round(item.pct) + "%";
+        barRow.appendChild(pctSpan);
+        row.appendChild(barRow);
+
+        if (item.error) {
+          const errDiv = document.createElement("div");
+          errDiv.className = "upload-item-err";
+          errDiv.textContent = item.error;
+          row.appendChild(errDiv);
+        }
+        listEl.appendChild(row);
+      });
+    }
+
+    const doneCount = state.items.filter(function (x) { return x.status === "done"; }).length;
+    const errCount = state.items.filter(function (x) { return x.status === "error"; }).length;
+    const pendingCount = state.items.filter(function (x) { return x.status === "queued" || x.status === "uploading"; }).length;
+    if (summaryEl) {
+      if (state.running) {
+        summaryEl.textContent = "Uploading sequentially… " + doneCount + " done, " + pendingCount + " remaining";
+      } else if (state.items.length > 0) {
+        summaryEl.textContent = doneCount + " uploaded" + (errCount > 0 ? ", " + errCount + " failed" : "");
+      } else {
+        summaryEl.textContent = "Single audio files only (.m4b, .m4a, .mp3, .flac, .ogg, .opus, .aac)";
+      }
+    }
+    if (cancelBtn) {
+      cancelBtn.style.display = state.running ? "" : "none";
+    }
+    if (closeBtn) {
+      closeBtn.disabled = state.running;
+    }
+    if (headerClose) {
+      headerClose.disabled = state.running;
+    }
+  }
+
+  function processNextUpload() {
+    const state = uploadQueueState;
+    if (!state) return;
+
+    const nextItem = state.items.find(function (x) { return x.status === "queued"; });
+    if (!nextItem) {
+      state.running = false;
+      state.activeXhr = null;
+      modalBusy = false;
+      renderUploadQueue();
+      if (state.succeededInBatch > 0) {
+        const count = state.succeededInBatch;
+        state.succeededInBatch = 0;
+        refreshIncomingTableAfterUpload();
+        const toast = document.getElementById("toast-area");
+        if (toast) {
+          const notice = document.createElement("div");
+          notice.className = "notice notice-ok";
+          notice.textContent = count === 1
+            ? "Uploaded 1 audiobook into incoming and synced"
+            : "Uploaded " + count + " audiobooks into incoming and synced";
+          toast.innerHTML = "";
+          toast.appendChild(notice);
+        }
+      }
+      return;
+    }
+
+    state.running = true;
+    modalBusy = true;
+    nextItem.status = "uploading";
+    nextItem.statusText = "Uploading…";
+    nextItem.pct = 0;
+    renderUploadQueue();
+
+    const xhr = new XMLHttpRequest();
+    state.activeXhr = xhr;
+    xhr.open("POST", "/api/incoming/upload", true);
+
+    xhr.upload.onprogress = function (evt) {
+      if (!evt.lengthComputable || evt.total <= 0) return;
+      const pct = Math.min(99, (evt.loaded / evt.total) * 100);
+      nextItem.pct = pct;
+      nextItem.statusText = pct >= 99 ? "Finalizing & indexing…" : "Uploading " + Math.round(pct) + "%";
+      renderUploadQueue();
+    };
+
+    xhr.onload = function () {
+      state.activeXhr = null;
+      let parsed = null;
+      try {
+        parsed = JSON.parse(xhr.responseText || "{}");
+      } catch (_e) {}
+
+      if (xhr.status >= 200 && xhr.status < 300) {
+        nextItem.status = "done";
+        nextItem.pct = 100;
+        if (parsed && parsed.file && parsed.file.final_name) {
+          nextItem.finalName = parsed.file.final_name;
+          nextItem.statusText = parsed.file.collision_renamed ? "Uploaded (renamed)" : "Uploaded";
+        } else {
+          nextItem.statusText = "Uploaded";
+        }
+        state.succeededInBatch += 1;
+      } else {
+        nextItem.status = "error";
+        nextItem.statusText = "Failed";
+        nextItem.error = (parsed && parsed.error) ? parsed.error : ("Upload failed (HTTP " + xhr.status + ")");
+      }
+      renderUploadQueue();
+      processNextUpload();
+    };
+
+    xhr.onerror = function () {
+      state.activeXhr = null;
+      nextItem.status = "error";
+      nextItem.statusText = "Failed";
+      nextItem.error = "Network error during transfer";
+      renderUploadQueue();
+      processNextUpload();
+    };
+
+    xhr.onabort = function () {
+      state.activeXhr = null;
+      nextItem.status = "cancelled";
+      nextItem.statusText = "Cancelled";
+      nextItem.error = "Cancelled by user";
+      renderUploadQueue();
+      processNextUpload();
+    };
+
+    const formData = new FormData();
+    formData.append("file", nextItem.file, nextItem.name);
+    xhr.send(formData);
+  }
+
+  function enqueueUploadFiles(files, rejectedFolders) {
+    if (!uploadQueueState) return;
+    if (rejectedFolders && rejectedFolders.length > 0) {
+      rejectedFolders.forEach(function (dirName) {
+        uploadQueueState.items.push({
+          name: dirName + "/",
+          size: 0,
+          status: "error",
+          statusText: "Rejected",
+          pct: 0,
+          error: "Folder uploads are not supported — drop single audio files only.",
+        });
+      });
+    }
+
+    Array.from(files || []).forEach(function (file) {
+      const ext = fileExtLower(file.name);
+      if (!ALLOWED_UPLOAD_EXTS.has(ext)) {
+        uploadQueueState.items.push({
+          name: file.name,
+          size: file.size || 0,
+          status: "error",
+          statusText: "Rejected",
+          pct: 0,
+          error: "Unsupported file type (" + (ext || "no extension") + "). Allowed: .m4b, .m4a, .mp3, .flac, .ogg, .opus, .aac",
+        });
+        return;
+      }
+      if (file.size === 0) {
+        uploadQueueState.items.push({
+          name: file.name,
+          size: 0,
+          status: "error",
+          statusText: "Rejected",
+          pct: 0,
+          error: "File is empty (0 bytes).",
+        });
+        return;
+      }
+      uploadQueueState.items.push({
+        file: file,
+        name: file.name,
+        size: file.size,
+        status: "queued",
+        statusText: "Queued",
+        pct: 0,
+        error: "",
+      });
+    });
+
+    renderUploadQueue();
+    if (!uploadQueueState.running) {
+      processNextUpload();
+    }
+  }
+
+  window.forgeCancelActiveUploads = function () {
+    const state = uploadQueueState;
+    if (!state) return;
+    state.items.forEach(function (item) {
+      if (item.status === "queued") {
+        item.status = "cancelled";
+        item.statusText = "Cancelled";
+      }
+    });
+    if (state.activeXhr) {
+      state.activeXhr.abort();
+    } else {
+      state.running = false;
+      modalBusy = false;
+      renderUploadQueue();
+    }
+  };
+
+  window.forgeOpenUploadModal = function () {
+    if (modalBusy) return;
+    const modalRoot = document.getElementById("modal-root");
+    if (!modalRoot) return;
+
+    uploadQueueState = {
+      items: [],
+      running: false,
+      activeXhr: null,
+      succeededInBatch: 0,
+    };
+
+    modalRoot.innerHTML =
+      '<div class="modal-backdrop" onclick="if (event.target === this) forgeCloseModal()">' +
+        '<div id="upload-modal-dialog" class="modal-dialog modal-dialog-upload" role="dialog" aria-modal="true" aria-labelledby="upload-modal-title">' +
+          '<div class="modal-header">' +
+            '<div>' +
+              '<h2 id="upload-modal-title" class="modal-title">Upload Audiobooks to Incoming</h2>' +
+              '<div class="muted" style="font-size:11px;">Single-file audiobooks only (.m4b, .m4a, .mp3, .flac, .ogg, .opus, .aac) · Sequential streaming upload · No folder uploads</div>' +
+            '</div>' +
+            '<div class="modal-header-actions">' +
+              '<button id="btn-close-upload-x" type="button" class="btn btn-xs" onclick="forgeCloseModal()" title="Close (Esc)">✕</button>' +
+            '</div>' +
+          '</div>' +
+          '<div class="modal-body">' +
+            '<div id="upload-dropzone" class="upload-dropzone" tabindex="0">' +
+              '<div class="upload-dropzone-title">Drop single-file audiobooks here</div>' +
+              '<div class="muted" style="font-size:11px;margin:4px 0 8px;">Multiple single-file books can be dropped together and upload one at a time. Collisions auto-suffix instead of overwriting.</div>' +
+              '<button type="button" id="btn-pick-upload-files" class="btn btn-primary">Choose Audio Files…</button>' +
+              '<input id="upload-file-input" type="file" multiple accept=".m4b,.m4a,.mp3,.flac,.ogg,.opus,.aac" style="display:none;">' +
+            '</div>' +
+            '<div id="upload-queue-list" class="upload-list"></div>' +
+            '<div class="modal-footer">' +
+              '<span id="upload-summary-text" class="muted" style="font-size:11px;"></span>' +
+              '<div style="display:flex;gap:8px;">' +
+                '<button id="btn-cancel-uploads" type="button" class="btn btn-danger" style="display:none;" onclick="forgeCancelActiveUploads()">Cancel Upload</button>' +
+                '<button id="btn-close-upload-modal" type="button" class="btn" onclick="forgeCloseModal()">Close</button>' +
+              '</div>' +
+            '</div>' +
+          '</div>' +
+        '</div>' +
+      '</div>';
+
+    const dropzone = document.getElementById("upload-dropzone");
+    const fileInput = document.getElementById("upload-file-input");
+    const pickBtn = document.getElementById("btn-pick-upload-files");
+
+    if (pickBtn && fileInput) {
+      pickBtn.addEventListener("click", function () {
+        fileInput.click();
+      });
+      fileInput.addEventListener("change", function () {
+        if (fileInput.files && fileInput.files.length > 0) {
+          enqueueUploadFiles(fileInput.files, []);
+          fileInput.value = "";
+        }
+      });
+    }
+
+    if (dropzone) {
+      ["dragenter", "dragover"].forEach(function (evName) {
+        dropzone.addEventListener(evName, function (e) {
+          e.preventDefault();
+          e.stopPropagation();
+          dropzone.classList.add("is-dragover");
+        });
+      });
+      ["dragleave", "drop"].forEach(function (evName) {
+        dropzone.addEventListener(evName, function (e) {
+          e.preventDefault();
+          e.stopPropagation();
+          dropzone.classList.remove("is-dragover");
+        });
+      });
+      dropzone.addEventListener("drop", function (e) {
+        const dt = e.dataTransfer;
+        if (!dt) return;
+        const acceptedFiles = [];
+        const rejectedDirs = [];
+        if (dt.items && dt.items.length > 0) {
+          Array.from(dt.items).forEach(function (it) {
+            if (it.kind !== "file") return;
+            const entry = typeof it.webkitGetAsEntry === "function" ? it.webkitGetAsEntry() : null;
+            if (entry && entry.isDirectory) {
+              rejectedDirs.push(entry.name || "Folder");
+              return;
+            }
+            const f = it.getAsFile();
+            if (f) acceptedFiles.push(f);
+          });
+        } else if (dt.files && dt.files.length > 0) {
+          Array.from(dt.files).forEach(function (f) { acceptedFiles.push(f); });
+        }
+        enqueueUploadFiles(acceptedFiles, rejectedDirs);
+      });
+    }
+
+    renderUploadQueue();
+  };
+
+  // --- Stage 1B: Folder Book Track & Chapter Editor Helpers ---
+  function getTrackEditorRows(btnOrEl) {
+    const scope = (btnOrEl && btnOrEl.closest && btnOrEl.closest(".modal-dialog")) || document;
+    const tbody = scope.querySelector("#tracks-edit-tbody");
+    if (!tbody) return { tbody: null, rows: [] };
+    return { tbody: tbody, rows: Array.from(tbody.querySelectorAll("tr.track-edit-row")) };
+  }
+
+  function setTracksResetFlag(val) {
+    const flag = document.getElementById("tracks-reset-overrides");
+    if (flag) flag.value = val ? "true" : "false";
+    const errBox = document.getElementById("tracks-modal-error");
+    if (errBox) errBox.innerHTML = "";
+  }
+
+  window.forgeTracksMarkEdited = function () {
+    setTracksResetFlag(false);
+  };
+
+  window.forgeTracksAutoNumber = function (btn) {
+    const info = getTrackEditorRows(btn);
+    if (!info.tbody) return;
+    info.rows.sort(function (a, b) {
+      return parseInt(a.dataset.naturalIndex || "0", 10) - parseInt(b.dataset.naturalIndex || "0", 10);
+    });
+    info.rows.forEach(function (row, idx) {
+      info.tbody.appendChild(row);
+      const numInput = row.querySelector('input[name="track_number"]');
+      if (numInput) numInput.value = String(idx + 1);
+    });
+    setTracksResetFlag(false);
+  };
+
+  window.forgeTracksFillFromFilenames = function (btn) {
+    const info = getTrackEditorRows(btn);
+    if (!info.tbody) return;
+    info.rows.forEach(function (row, idx) {
+      const titleInput = row.querySelector('input[name="chapter_title"]');
+      if (titleInput) {
+        const cleaned = (row.dataset.filenameTitle || "").trim();
+        titleInput.value = cleaned || ("Chapter " + (idx + 1));
+      }
+    });
+    setTracksResetFlag(false);
+  };
+
+  window.forgeTracksNumberChapters = function (btn) {
+    const info = getTrackEditorRows(btn);
+    if (!info.tbody) return;
+    info.rows.sort(function (a, b) {
+      const na = parseInt((a.querySelector('input[name="track_number"]') || {}).value || "0", 10) || 0;
+      const nb = parseInt((b.querySelector('input[name="track_number"]') || {}).value || "0", 10) || 0;
+      if (na !== nb) return na - nb;
+      return parseInt(a.dataset.naturalIndex || "0", 10) - parseInt(b.dataset.naturalIndex || "0", 10);
+    });
+    info.rows.forEach(function (row, idx) {
+      info.tbody.appendChild(row);
+      const numInput = row.querySelector('input[name="track_number"]');
+      if (numInput) numInput.value = String(idx + 1);
+      const titleInput = row.querySelector('input[name="chapter_title"]');
+      if (titleInput) titleInput.value = "Chapter " + (idx + 1);
+    });
+    setTracksResetFlag(false);
+  };
+
+  window.forgeTracksResetDetected = function (btn) {
+    const info = getTrackEditorRows(btn);
+    if (!info.tbody) return;
+    info.rows.sort(function (a, b) {
+      return parseInt(a.dataset.naturalIndex || "0", 10) - parseInt(b.dataset.naturalIndex || "0", 10);
+    });
+    info.rows.forEach(function (row, idx) {
+      info.tbody.appendChild(row);
+      const numInput = row.querySelector('input[name="track_number"]');
+      if (numInput) numInput.value = String(idx + 1);
+      const titleInput = row.querySelector('input[name="chapter_title"]');
+      if (titleInput) titleInput.value = row.dataset.detectedTitle || ("Chapter " + (idx + 1));
+    });
+    setTracksResetFlag(true);
   };
 
   window.forgeOpenKeysModal = function () {

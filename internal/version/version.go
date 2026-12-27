@@ -13,8 +13,8 @@ import (
 // can verify immediately via `forge --version` (and the Web UI / `/api/health`)
 // whether their compiled binary and running server have the latest code.
 var (
-	Release   = "0.1"
-	Build     = "30"
+	Release   = "0.2"
+	Build     = "31"
 	Commit    = ""
 	BuildTime = ""
 )

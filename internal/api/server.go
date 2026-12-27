@@ -198,6 +198,9 @@ func (s *Server) registerRoutes() error {
 	s.mux.HandleFunc("POST /api/jobs/{id}/cancel", s.handleCancelJobAPI)
 	s.mux.HandleFunc("POST /api/pipeline/scan", s.handlePipelineScanAPI)
 	s.mux.HandleFunc("POST /api/pipeline/run", s.handlePipelineRunAPI)
+	s.mux.HandleFunc("POST /api/incoming/upload", s.handleIncomingUploadAPI)
+	s.mux.HandleFunc("GET /api/incoming/{id}/tracks", s.handleGetIncomingTracksAPI)
+	s.mux.HandleFunc("POST /api/incoming/{id}/tracks", s.handleSaveIncomingTracksAPI)
 	s.mux.HandleFunc("POST /api/library/sync", s.handleLibrarySyncAPI)
 	s.mux.HandleFunc("GET /api/operations", s.handleListOperationsAPI)
 	s.mux.HandleFunc("POST /api/operations/{id}/revert", s.handleRevertOperationAPI)
@@ -224,6 +227,7 @@ func (s *Server) registerRoutes() error {
 	// HTMX fragment routes
 	s.mux.HandleFunc("GET /ui/nav/counts", s.handleNavCountsUI)
 	s.mux.HandleFunc("GET /ui/incoming/table", s.handleIncomingTableUI)
+	s.mux.HandleFunc("GET /ui/incoming/{id}/tracks", s.handleIncomingTracksModalUI)
 	s.mux.HandleFunc("GET /ui/books/table", s.handleBooksTableUI)
 	s.mux.HandleFunc("GET /ui/player/{id}", s.handlePlayerUI)
 	s.mux.HandleFunc("GET /ui/books/{id}/modal", s.handleBookModalUI)
@@ -278,6 +282,12 @@ func (w *statusWriter) Flush() {
 	if f, ok := w.ResponseWriter.(http.Flusher); ok {
 		f.Flush()
 	}
+}
+
+// Unwrap exposes the underlying http.ResponseWriter so http.NewResponseController
+// can adjust per-request read/write deadlines (e.g. for multi-GB uploads).
+func (w *statusWriter) Unwrap() http.ResponseWriter {
+	return w.ResponseWriter
 }
 
 func (s *Server) withMiddleware(next http.Handler) http.Handler {

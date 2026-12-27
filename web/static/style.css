@@ -1188,3 +1188,254 @@ table.dense thead th.sortable.is-sorted {
 [data-theme="light"] .btn-danger-solid {
   color: #fbf1c7;
 }
+
+/* Stage 1A: Single-File Upload Modal */
+.modal-dialog-upload {
+  width: min(640px, 95vw);
+}
+
+.upload-dropzone {
+  border: 2px dashed var(--bg3);
+  background: var(--bg-hard);
+  border-radius: 3px;
+  padding: 18px 14px;
+  text-align: center;
+  transition: border-color 120ms ease, background 120ms ease;
+  margin-bottom: 10px;
+}
+
+.upload-dropzone.is-dragover {
+  border-color: var(--yellow);
+  background: var(--bg1);
+}
+
+.upload-dropzone-title {
+  color: var(--fg0);
+  font-weight: 700;
+  font-size: 13px;
+}
+
+.upload-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 280px;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  background: var(--bg-hard);
+  border-radius: 2px;
+  padding: 6px;
+}
+
+.upload-item {
+  background: var(--bg0);
+  border: 1px solid var(--border);
+  border-radius: 2px;
+  padding: 6px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.upload-item-done {
+  border-color: var(--green-dim);
+}
+
+.upload-item-error,
+.upload-item-cancelled {
+  border-color: var(--red-dim);
+}
+
+.upload-item-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+}
+
+.upload-item-name {
+  color: var(--fg0);
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.upload-item-meta {
+  color: var(--fg4);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.upload-item-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.upload-progress-track {
+  flex: 1;
+  width: auto;
+  margin-right: 0;
+}
+
+.upload-item-pct {
+  width: 34px;
+  text-align: right;
+  font-size: 10px;
+  color: var(--fg3);
+  flex-shrink: 0;
+}
+
+.upload-item-err {
+  font-size: 11px;
+  color: var(--red);
+  line-height: 1.3;
+}
+
+/* Stage 1B: Folder Book Track & Chapter Editor */
+.title-tracks-cell {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.title-tracks-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  min-width: 0;
+  background: none;
+  border: none;
+  padding: 0;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  text-align: left;
+}
+
+.title-tracks-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.title-tracks-link:hover .title-tracks-text {
+  color: var(--yellow);
+  text-decoration: underline;
+}
+
+.pill-tracks {
+  flex-shrink: 0;
+  background: var(--bg1);
+  border: 1px solid var(--bg2);
+  color: var(--fg3);
+  font-size: 10px;
+  padding: 0 5px;
+  line-height: 1.4;
+}
+
+.title-tracks-link:hover .pill-tracks {
+  border-color: var(--yellow);
+  color: var(--fg0);
+}
+
+.pill-tracks.is-edited {
+  border-color: var(--aqua);
+  color: var(--aqua);
+}
+
+.modal-dialog-tracks {
+  width: min(980px, 96vw);
+}
+
+.tracks-helper-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 6px 14px;
+  background: var(--bg1);
+  border-bottom: 1px solid var(--border);
+}
+
+.tracks-helper-buttons {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.tracks-modal-form {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  flex: 1;
+}
+
+.tracks-modal-body {
+  padding: 0;
+  max-height: 58vh;
+  overflow-y: auto;
+}
+
+.tracks-modal-footer {
+  margin-top: 0;
+  padding: 10px 14px;
+}
+
+.tracks-edit-table .col-track-file {
+  width: 34%;
+  color: var(--fg3);
+}
+
+.tracks-edit-table .col-track-num {
+  width: 74px;
+}
+
+.tracks-edit-table .col-track-title {
+  width: auto;
+}
+
+.tracks-edit-table .col-track-dur {
+  width: 78px;
+  text-align: right;
+  color: var(--fg4);
+}
+
+.tracks-edit-table .col-track-play {
+  width: 52px;
+  text-align: center;
+}
+
+.tracks-edit-table tbody tr {
+  height: 30px;
+}
+
+.track-filename-ro {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+}
+
+.track-num-input {
+  width: 58px;
+  padding: 2px 5px !important;
+  font-size: 11px !important;
+  text-align: right;
+}
+
+.track-title-input {
+  width: 100%;
+  padding: 2px 6px !important;
+  font-size: 11px !important;
+}

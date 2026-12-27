@@ -28,9 +28,30 @@ type fileSample struct {
 
 // PartitionSettled checks both stability (size/mtime unchanged across settleWait)
 // and minimum age (mtime at least minAge old) across all files in candidates.
+// Hidden and in-flight temporary files (including .upload-*.part) are strictly ignored.
 func PartitionSettled(ctx context.Context, candidates []Candidate, settleWait, minAge time.Duration) (SettledSplit, error) {
-	before := make(map[string]fileSample)
+	filtered := make([]Candidate, 0, len(candidates))
 	for _, cand := range candidates {
+		if IsInProgress(cand.Path) {
+			continue
+		}
+		validFiles := make([]string, 0, len(cand.Files))
+		for _, f := range cand.Files {
+			if IsInProgress(f) {
+				continue
+			}
+			validFiles = append(validFiles, f)
+		}
+		if len(validFiles) == 0 {
+			continue
+		}
+		c := cand
+		c.Files = validFiles
+		filtered = append(filtered, c)
+	}
+
+	before := make(map[string]fileSample)
+	for _, cand := range filtered {
 		for _, f := range cand.Files {
 			before[f] = sampleFile(f)
 		}
@@ -48,7 +69,7 @@ func PartitionSettled(ctx context.Context, candidates []Candidate, settleWait, m
 
 	now := time.Now()
 	var split SettledSplit
-	for _, cand := range candidates {
+	for _, cand := range filtered {
 		reason := ""
 		for _, f := range cand.Files {
 			if r := checkSettled(f, before[f], now, minAge); r != "" {

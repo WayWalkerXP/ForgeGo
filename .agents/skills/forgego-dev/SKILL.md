@@ -84,11 +84,9 @@ Preserve these rules across pipeline, store, API, Web UI, and TUI changes:
     in `internal/media/mp4atoms.go`, which shifts both `stco` and `co64` across
     every `trak` while preserving chapters, Nero `chpl`, and `covr`. Keep the
     `ffprobe`/`ffmpeg` read & cover-extract fallbacks for `co64` files.
-- **Multi-file folder conversions (`internal/media/convert.go`, `internal/pipeline/scan.go`)**:
-  - Sort folder tracks with natural numeric ordering (`naturalLess`) and
-    preserve embedded per-track `title` tags via `resolveChapterTitles`.
-  - Keep `TestConvertToM4B_PreservesEmbeddedTrackTitlesAfterTagWrite` passing
-    whenever touching conversion, chaptering, tagging, or cover embedding.
+- **Multi-file folder conversions (`internal/media/convert.go`, `internal/pipeline/scan.go`, `internal/pipeline/tracks.go`)**:
+  - Sort folder tracks with natural numeric ordering (`naturalLess`), apply any staged `incoming_track_overrides` from SQLite (reconciled against current files on disk before conversion), and preserve embedded per-track `title` tags via `ResolveChapterTitles`.
+  - Keep `TestConvertToM4B_PreservesEmbeddedTrackTitlesAfterTagWrite` and `TestConvertToM4B_AppliesTrackOverridesOrderAndChapterTitles` passing whenever touching conversion, chaptering, tagging, or cover embedding.
 - **SQLite table-rebuild migrations (`internal/store/migrate.go`)**:
   - Migrations that drop/recreate referenced tables must run with
     `PRAGMA foreign_keys = OFF` toggled outside the transaction and validate
@@ -116,9 +114,9 @@ Preserve these rules across pipeline, store, API, Web UI, and TUI changes:
 ## Standard Edit, Test & Release Procedure
 
 1. **Bump the build number** on every code change compiled into the binary:
-   - Increment `Build` in `internal/version/version.go` (`Release = "0.1"`,
+   - Increment `Build` in `internal/version/version.go` (`Release = "0.2"`,
      monotonic integer `Build`). Skip bumps for docs-only edits.
-   - Report the exact expected `forge 0.1-b<N>` output to the user.
+   - Report the exact expected `forge 0.2-b<N>` output to the user.
 
 2. **Validate before reporting completion**:
    ```bash
