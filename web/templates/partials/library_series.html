@@ -2,16 +2,18 @@
 {{$sort := .SortBy}}
 {{$q := .Search}}
 {{$nov := .IncludeNovellas}}
+{{$omn := .IncludeOmnibuses}}
+{{$ign := .IncludeIgnored}}
 {{range .Chips}}
   <a class="health-chip {{if .Active}}active{{end}} {{if gt .Count 0}}has-count{{end}}"
-     href="/library?lens=series&amp;status={{.Key}}{{if ne $sort "name"}}&amp;sort={{$sort}}{{end}}{{if $nov}}&amp;novellas=1{{end}}{{if $q}}&amp;q={{urlquery $q}}{{end}}"
-     hx-get="/ui/library/lens?lens=series&amp;status={{.Key}}{{if ne $sort "name"}}&amp;sort={{$sort}}{{end}}{{if $nov}}&amp;novellas=1{{end}}{{if $q}}&amp;q={{urlquery $q}}{{end}}"
+     href="/library?lens=series&amp;status={{.Key}}{{if ne $sort "name"}}&amp;sort={{$sort}}{{end}}{{if $nov}}&amp;novellas=1{{end}}{{if $omn}}&amp;omnibuses=1{{end}}{{if $ign}}&amp;ignored=1{{end}}{{if $q}}&amp;q={{urlquery $q}}{{end}}"
+     hx-get="/ui/library/lens?lens=series&amp;status={{.Key}}{{if ne $sort "name"}}&amp;sort={{$sort}}{{end}}{{if $nov}}&amp;novellas=1{{end}}{{if $omn}}&amp;omnibuses=1{{end}}{{if $ign}}&amp;ignored=1{{end}}{{if $q}}&amp;q={{urlquery $q}}{{end}}"
      hx-target="#library-lens-root"
      hx-swap="innerHTML"
-     hx-push-url="/library?lens=series&amp;status={{.Key}}{{if ne $sort "name"}}&amp;sort={{$sort}}{{end}}{{if $nov}}&amp;novellas=1{{end}}{{if $q}}&amp;q={{urlquery $q}}{{end}}"
+     hx-push-url="/library?lens=series&amp;status={{.Key}}{{if ne $sort "name"}}&amp;sort={{$sort}}{{end}}{{if $nov}}&amp;novellas=1{{end}}{{if $omn}}&amp;omnibuses=1{{end}}{{if $ign}}&amp;ignored=1{{end}}{{if $q}}&amp;q={{urlquery $q}}{{end}}"
      title="{{.Tooltip}}">
     <span>{{.Label}}</span>
-    <span class="pill {{if and (gt .Count 0) (eq .Key "has_gaps")}}pill-warn{{end}}">{{.Count}}</span>
+    <span class="pill {{if and (gt .Count 0) (or (eq .Key "has_gaps") (eq .Key "missing"))}}pill-warn{{end}}">{{.Count}}</span>
   </a>
 {{end}}
 {{end}}
@@ -49,6 +51,25 @@
         <div class="series-row-meta">
           <span class="series-owned-pill" title="Shelved books owned in this series">{{.OwnedCount}} {{if eq .OwnedCount 1}}book{{else}}books{{end}}</span>
           <span class="badge {{.StatusClass}}">{{.StatusLabel}}</span>
+          {{if gt .AudibleMissingCount 0}}
+            <span class="badge badge-warn" title="Released books found on Audible that are not in your library">{{.AudibleMissingCount}} missing on Audible</span>
+          {{end}}
+          {{if gt .AudibleUpcomingCount 0}}
+            <span class="badge badge-running" title="Upcoming / pre-order Audible releases">{{.AudibleUpcomingCount}} upcoming</span>
+          {{end}}
+          {{if .LastError}}
+            <span class="badge badge-failed" title="{{.LastError}}">⚠ Sync error</span>
+          {{end}}
+          <button type="button"
+                  class="btn btn-xs series-watch-btn {{if .Watched}}is-watched{{end}}"
+                  onclick="event.stopPropagation();"
+                  hx-post="/ui/library/series/{{.SeriesURLKey}}/watch"
+                  hx-include="#series-status,#book-search,#series-sort,#series-novellas,#series-omnibuses,#series-ignored,#book-page,#series-open-keys"
+                  hx-target="#series-list-container"
+                  hx-swap="innerHTML"
+                  title="{{if .Watched}}Remove from Audible Watchlist{{else}}Add to Audible Watchlist for Check Watched{{end}}">
+            {{if .Watched}}★ Watching{{else}}☆ Watch{{end}}
+          </button>
         </div>
       </div>
       <div id="series-expand-{{.SeriesDOMID}}"
@@ -73,18 +94,26 @@
           class="toolbar-group"
           hx-get="/ui/library/series/list"
           hx-target="#series-list-container"
-          hx-trigger="input changed delay:200ms from:#book-search, change from:#series-sort, change from:#series-novellas, forgePageChanged from:body"
+          hx-trigger="input changed delay:200ms from:#book-search, change from:#series-sort, change from:#series-novellas, change from:#series-omnibuses, change from:#series-ignored, forgePageChanged from:body"
           onsubmit="return false;">
       <input id="series-status" type="hidden" name="status" value="{{.Series.ActiveStatus}}">
-      <input id="book-search" type="text" name="q" value="{{.Series.Search}}" placeholder="Filter series or author… (/)" style="width: 230px;">
+      <input id="book-search" type="text" name="q" value="{{.Series.Search}}" placeholder="Filter series or author… (/)" style="width: 210px;">
       <select id="series-sort" name="sort" title="Sort series list">
         <option value="name" {{if eq .Series.SortBy "name"}}selected{{end}}>Sort: Name A–Z</option>
         <option value="gaps" {{if eq .Series.SortBy "gaps"}}selected{{end}}>Sort: Most Gaps</option>
         <option value="owned" {{if eq .Series.SortBy "owned"}}selected{{end}}>Sort: Owned Count</option>
       </select>
-      <label class="inline-check-label" title="Include .5 novellas and 0 prequels in expanded series listings (they never cause integer gap alerts)">
+      <label class="inline-check-label" title="Include .5 novellas and 0 prequels in series diff and expanded view">
         <input id="series-novellas" type="checkbox" name="novellas" value="1" {{if .Series.IncludeNovellas}}checked{{end}}>
         <span>Show .5 / 0 novellas &amp; prequels</span>
+      </label>
+      <label class="inline-check-label" title="Include unowned Audible box sets and publisher packs">
+        <input id="series-omnibuses" type="checkbox" name="omnibuses" value="1" {{if .Series.IncludeOmnibuses}}checked{{end}}>
+        <span>Show box sets / omnibuses</span>
+      </label>
+      <label class="inline-check-label" title="Show previously ignored Audible entries with Un-ignore buttons">
+        <input id="series-ignored" type="checkbox" name="ignored" value="1" {{if .Series.IncludeIgnored}}checked{{end}}>
+        <span>Show ignored</span>
       </label>
       <input id="book-page" type="hidden" name="page" value="{{.Pager.Page}}">
       <input id="series-open-keys" type="hidden" name="open" value="{{.Series.OpenKeysRaw}}">
@@ -93,6 +122,14 @@
 
   <div class="toolbar-group">
     <div id="table-pager" class="pager-group">{{template "table_pager" .Pager}}</div>
+    <button type="button"
+            class="btn btn-primary"
+            hx-post="/ui/library/series/sync"
+            hx-target="#toast-area"
+            hx-swap="innerHTML"
+            title="Run polite background Audible catalog sync across Watched series only">
+      Check Watched
+    </button>
     {{template "keys_button"}}
   </div>
 </div>
@@ -103,7 +140,7 @@
 
 <div class="series-list-wrap"
      hx-get="/ui/library/series/list"
-     hx-include="#series-status,#book-search,#series-sort,#series-novellas,#book-page,#series-open-keys"
+     hx-include="#series-status,#book-search,#series-sort,#series-novellas,#series-omnibuses,#series-ignored,#book-page,#series-open-keys"
      hx-trigger="sse:book.updated, sse:job.completed, forgeBookSaved from:body, forgeBookDeleted from:body"
      hx-target="#series-list-container">
   <div id="series-list-container">

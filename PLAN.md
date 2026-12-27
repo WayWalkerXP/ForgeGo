@@ -25,11 +25,13 @@ ForgeGo 0.2 completes the `Incoming` ingest workflow and introduces library-wide
 
 ## Migration Sequence Overview
 
-Migrations continue sequentially from `0008_duplicate_upgrade_options.sql`:
+Migrations continue sequentially from `0008_duplicate_upgrade_options.sql` (all 0.2 stages complete as of `0.2-b41`):
 - **`0009_incoming_track_overrides.sql`** (Stage 1B) — Staged track numbers and chapter titles for incoming folder books.
 - **`0010_library_health_and_normalize.sql`** (Stage 3) — Health flags/indexes on `books` and expanded 0.2 `jobs` / `operations_log` types.
 - **`0011_library_duplicates.sql`** (Stage 4A) — Duplicate candidate groups, members, scoring metadata, and ignored pairs.
-- **`0012_series_tracking.sql`** (Stage 6) — Watched series state, cached Audible catalog entries, and ignored missing entries.
+- **`0012_duplicate_disposition_ops.sql`** (Stage 4B) — Adds `duplicate_resolve` to `operations_log.operation` CHECK constraint.
+- **`0013_ignored_pair_rationale.sql`** (Stage 4C) — Adds `reason_category`, `reason_note`, and immutable `context_json` to `duplicate_ignored_pairs`.
+- **`0014_series_tracking.sql`** (Stage 6) — Watched series state (`series_watch`), cached Audible catalog entries (`series_catalog_entries`), and ignored unowned entries (`series_ignored_entries`).
 
 ---
 
@@ -190,23 +192,20 @@ Build series-first browsing and instant internal gap detection using only local 
 
 ---
 
-## Stage 6 — Series Lens, Layer 2 (Audible Catalog Diff & Watchlist)
+## Stage 6 — Series Lens, Layer 2 (Audible Catalog Diff & Watchlist) — Complete (`0.2-b41`)
 
 Detect unowned sequels and newly released entries beyond what you already own.
 
 - **Schema (`0014_series_tracking.sql`):**
-  - `series_watch(series_key PRIMARY KEY, series_name, author_hint, audible_series_id, watched, last_checked_at, last_error)`
-  - `series_catalog_entries(series_key, asin, title, sequence_raw, sequence_num, is_novella, is_omnibus, release_date, narrator, fetched_at)`
-  - `series_ignored_entries(series_key, entry_key, reason, created_at)`
-- **Backend (`internal/audible/`, `internal/store/audible_cache.go`, `internal/jobs/`):**
-  - Extend `internal/audible` to fetch series entries politely with rate limiting and SQLite caching (`audible_cache.go` + `series_catalog_entries` TTL).
-  - Background job (`series_catalog_sync`) checks **`Watched`** series only by default, plus on-demand per-series **Check Now**.
-  - Diff catalog entries against owned books (match by ASIN first, then sequence + normalized title, respecting omnibus coverage and `series_ignored_entries`).
-  - Respect the `.5` novella / `0` prequel visibility toggle by default so companion shorts and box sets don't flood the missing list.
-- **UI (`partials/library_series.html`):**
-  - Add per-series **Watch / Unwatch** toggle and **Check Now** button.
-  - Add `Watched` and `Missing / New Releases` filter chips to the `Series` lens.
-  - Display unowned Audible entries inline within expanded series rows (showing title, sequence, narrator, release date) with a one-click **Ignore** button and an optional "Show ignored" toggle.
+  - `series_watch(series_key PRIMARY KEY, series_name, author_hint, audible_series_id, audible_region, watched, last_checked_at, last_error, updated_at)`
+  - `series_catalog_entries(series_key, asin, title, subtitle, sequence_raw, sequence_num, is_novella, is_prequel, is_omnibus, release_date, narrator, runtime_minutes, fetched_at)`
+  - `series_ignored_entries(series_key, entry_key, title_snapshot, reason, created_at)`
+- **Backend (`internal/audible/series.go`, `internal/store/series_tracking.go`, `internal/store/series.go`, `internal/pipeline/series_sync.go`, `internal/api/handlers_series.go`):**
+  - Resolves canonical Audible series IDs via manual override → ASIN-first product series/relationships metadata → `series_name + author_hint` fallback search, and fetches paginated catalog entries (20-ASIN hydration batches) with polite request rate limiting (`MinRequestInterval`, default `200ms`) and SQLite `audible_cache` + `series_watch` freshness TTL (`12h`).
+  - Background job (`series_catalog_sync`) checks **`Watched`** series only (`Check Watched`) with per-series fault isolation (`last_error` recorded without halting remaining series), plus on-demand per-series **`Check Now`** (works on any series and forces live refresh).
+  - Diffs catalog entries against owned books (matching by exact ASIN, covered integer sequence slot including owned omnibuses, or normalized title), suppresses Audible box sets when all constituent books are owned, merges seamlessly with Stage 5 local `Missing: Book N` slots without duplication, flags future releases as `UPCOMING`, and respects novella/prequel, box-set/omnibus, and `series_ignored_entries` toggles.
+- **UI (`partials/library_series.html`, `partials/library_series_books.html`):**
+  - Adds per-series **Watch / Unwatch** toggle, **Check Watched** toolbar button, **Watched** and **Missing / New Releases** filter chips, **Show box sets / omnibuses** and **Show ignored** toggles, expanded Audible status strip (last checked, **Check Now**, inline **Override ID** / **Reset**, error badge), and interleaved unowned Audible entries with `Missing` / `UPCOMING` / `Ignored` badges, outbound Audible link, and one-click **Ignore** / **Un-ignore** while keeping `#mini-player` outside swapped regions.
 
 ### Stage 6 Test Gate
 - Unit tests with mocked Audible responses covering catalog diffing, ASIN vs. title/sequence matching, omnibus suppression, and ignored-entry filtering.

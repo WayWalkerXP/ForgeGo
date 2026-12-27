@@ -26,8 +26,8 @@ func TestMigrate_IdempotentAndTracksHistory(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SchemaVersion: %v", err)
 	}
-	if ver != 13 {
-		t.Fatalf("SchemaVersion = %d, want 13", ver)
+	if ver != 14 {
+		t.Fatalf("SchemaVersion = %d, want 14", ver)
 	}
 
 	// Re-running Migrate must be a no-op.
@@ -39,8 +39,8 @@ func TestMigrate_IdempotentAndTracksHistory(t *testing.T) {
 	if err != nil {
 		t.Fatalf("AppliedMigrations: %v", err)
 	}
-	if len(applied) != 13 {
-		t.Fatalf("len(applied) = %d, want 13", len(applied))
+	if len(applied) != 14 {
+		t.Fatalf("len(applied) = %d, want 14", len(applied))
 	}
 	if applied[0].Version != 1 || applied[0].Name != "initial" ||
 		applied[1].Version != 2 || applied[1].Name != "audible_and_prompts" ||
@@ -54,7 +54,8 @@ func TestMigrate_IdempotentAndTracksHistory(t *testing.T) {
 		applied[9].Version != 10 || applied[9].Name != "library_health_and_normalize" ||
 		applied[10].Version != 11 || applied[10].Name != "library_duplicates" ||
 		applied[11].Version != 12 || applied[11].Name != "duplicate_disposition_ops" ||
-		applied[12].Version != 13 || applied[12].Name != "ignored_pair_rationale" {
+		applied[12].Version != 13 || applied[12].Name != "ignored_pair_rationale" ||
+		applied[13].Version != 14 || applied[13].Name != "series_tracking" {
 		t.Errorf("unexpected migration records: %+v", applied)
 	}
 	if applied[0].AppliedAt.IsZero() {
@@ -101,7 +102,8 @@ func TestMigrate_IncrementalAndRollbackOnFailure(t *testing.T) {
 		{version: 11, name: "library_duplicates", sql: "SELECT 1;"},
 		{version: 12, name: "duplicate_disposition_ops", sql: "SELECT 1;"},
 		{version: 13, name: "ignored_pair_rationale", sql: "SELECT 1;"},
-		{version: 14, name: "broken", sql: "CREATE TABLE should_rollback (id INTEGER PRIMARY KEY); THIS IS INVALID SQL;"},
+		{version: 14, name: "series_tracking", sql: "SELECT 1;"},
+		{version: 15, name: "broken", sql: "CREATE TABLE should_rollback (id INTEGER PRIMARY KEY); THIS IS INVALID SQL;"},
 	}
 	if err := st.applyMigrations(ctx, failing); err == nil {
 		t.Fatal("expected error from broken migration, got nil")
@@ -111,8 +113,8 @@ func TestMigrate_IncrementalAndRollbackOnFailure(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SchemaVersion after rollback: %v", err)
 	}
-	if ver != 13 {
-		t.Fatalf("SchemaVersion after failed migration = %d, want 13", ver)
+	if ver != 14 {
+		t.Fatalf("SchemaVersion after failed migration = %d, want 14", ver)
 	}
 
 	var tableCount int
@@ -141,20 +143,21 @@ func TestMigrate_IncrementalAndRollbackOnFailure(t *testing.T) {
 		{version: 11, name: "library_duplicates", sql: "SELECT 1;"},
 		{version: 12, name: "duplicate_disposition_ops", sql: "SELECT 1;"},
 		{version: 13, name: "ignored_pair_rationale", sql: "SELECT 1;"},
-		{version: 14, name: "extra_table", sql: "CREATE TABLE extra_table (id TEXT PRIMARY KEY, payload TEXT NOT NULL);"},
+		{version: 14, name: "series_tracking", sql: "SELECT 1;"},
+		{version: 15, name: "extra_table", sql: "CREATE TABLE extra_table (id TEXT PRIMARY KEY, payload TEXT NOT NULL);"},
 	}
 	if err := st.applyMigrations(ctx, valid); err != nil {
-		t.Fatalf("valid v14 migration failed: %v", err)
+		t.Fatalf("valid v15 migration failed: %v", err)
 	}
 	ver, err = st.SchemaVersion(ctx)
 	if err != nil {
-		t.Fatalf("SchemaVersion after v14: %v", err)
+		t.Fatalf("SchemaVersion after v15: %v", err)
 	}
-	if ver != 14 {
-		t.Fatalf("SchemaVersion = %d, want 14", ver)
+	if ver != 15 {
+		t.Fatalf("SchemaVersion = %d, want 15", ver)
 	}
 
-	// Running Migrate with only v13 known must return ErrSchemaNewer rather than downgrading.
+	// Running Migrate with only v14 known must return ErrSchemaNewer rather than downgrading.
 	if err := st.Migrate(ctx); !errors.Is(err, ErrSchemaNewer) {
 		t.Fatalf("Migrate on newer DB err = %v, want ErrSchemaNewer", err)
 	}
@@ -228,8 +231,8 @@ func TestMigrate_ConcurrentOpenersOnFreshDB(t *testing.T) {
 				errCh <- fmt.Errorf("opener %d schema version: %w", id, err)
 				return
 			}
-			if ver != 13 {
-				errCh <- fmt.Errorf("opener %d schema version = %d, want 13", id, ver)
+			if ver != 14 {
+				errCh <- fmt.Errorf("opener %d schema version = %d, want 14", id, ver)
 			}
 		}(i)
 	}

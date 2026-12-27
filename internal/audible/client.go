@@ -12,18 +12,21 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/waywalkerxp/forgego/internal/store"
 )
 
 const (
-	defaultCacheTTL       = 30 * 24 * time.Hour
-	defaultRequestTimeout = 15 * time.Second
-	defaultMaxRetries     = 3
+	defaultCacheTTL           = 30 * 24 * time.Hour
+	defaultSeriesCacheTTL     = 24 * time.Hour
+	defaultRequestTimeout     = 15 * time.Second
+	defaultMaxRetries         = 3
+	defaultMinRequestInterval = 200 * time.Millisecond
 
-	asinResponseGroups   = "category_ladders,contributors,media,product_desc,product_attrs,product_extended_attrs,rating,series,product_details"
-	searchResponseGroups = "contributors,media,product_desc,product_attrs,product_extended_attrs,series"
+	asinResponseGroups   = "category_ladders,contributors,media,product_desc,product_attrs,product_extended_attrs,rating,series,relationships,product_details"
+	searchResponseGroups = "contributors,media,product_desc,product_attrs,product_extended_attrs,series,relationships"
 )
 
 var (
@@ -35,23 +38,33 @@ var (
 	unabridgedRe   = regexp.MustCompile(`(?i)\s*[\(\[]\s*(?:un)?abridged\s*[\)\]]\s*$`)
 )
 
+// SeriesRef identifies a parent Audible series associated with a product.
+type SeriesRef struct {
+	ASIN     string `json:"asin,omitempty"`
+	Title    string `json:"title,omitempty"`
+	Sequence string `json:"sequence,omitempty"`
+}
+
 // Product holds normalized audiobook metadata returned by Audible's catalogue API.
 type Product struct {
-	ASIN        string   `json:"asin"`
-	Region      string   `json:"region"`
-	Title       string   `json:"title"`
-	Subtitle    string   `json:"subtitle,omitempty"`
-	Author      string   `json:"author,omitempty"`
-	Narrator    string   `json:"narrator,omitempty"`
-	Series      string   `json:"series,omitempty"`
-	SeriesIndex string   `json:"series_index,omitempty"`
-	Publisher   string   `json:"publisher,omitempty"`
-	Year        *int     `json:"year,omitempty"`
-	Language    string   `json:"language,omitempty"`
-	Description string   `json:"description,omitempty"`
-	Genres      []string `json:"genres,omitempty"`
-	CoverURL    string   `json:"cover_url,omitempty"`
-	DurationSec float64  `json:"duration_sec,omitempty"`
+	ASIN        string      `json:"asin"`
+	Region      string      `json:"region"`
+	Title       string      `json:"title"`
+	Subtitle    string      `json:"subtitle,omitempty"`
+	Author      string      `json:"author,omitempty"`
+	Narrator    string      `json:"narrator,omitempty"`
+	Series      string      `json:"series,omitempty"`
+	SeriesIndex string      `json:"series_index,omitempty"`
+	SeriesASIN  string      `json:"series_asin,omitempty"`
+	SeriesRefs  []SeriesRef `json:"series_refs,omitempty"`
+	Publisher   string      `json:"publisher,omitempty"`
+	Year        *int        `json:"year,omitempty"`
+	ReleaseDate string      `json:"release_date,omitempty"`
+	Language    string      `json:"language,omitempty"`
+	Description string      `json:"description,omitempty"`
+	Genres      []string    `json:"genres,omitempty"`
+	CoverURL    string      `json:"cover_url,omitempty"`
+	DurationSec float64     `json:"duration_sec,omitempty"`
 }
 
 // LookupOptions customizes region selection and caching for an Audible lookup.
@@ -68,24 +81,32 @@ type LookupOptions struct {
 
 // ClientOptions configures an Audible API Client.
 type ClientOptions struct {
-	Store            *store.Store
-	DefaultRegion    string
-	CacheTTL         time.Duration
-	RequestTimeout   time.Duration
-	MaxRetries       int
-	HTTPClient       *http.Client
-	BaseURLOverrides map[string]string
+	Store              *store.Store
+	DefaultRegion      string
+	CacheTTL           time.Duration
+	SeriesCacheTTL     time.Duration
+	RequestTimeout     time.Duration
+	MinRequestInterval time.Duration // 0 uses default 200ms; <0 disables pacing (tests)
+	MaxRetries         int
+	HTTPClient         *http.Client
+	BaseURLOverrides   map[string]string
+	NowFn              func() time.Time
 }
 
 // Client queries Audible's public catalogue API with SQLite caching and rate-limit backoff.
 type Client struct {
-	store         *store.Store
-	defaultRegion string
-	cacheTTL      time.Duration
-	maxRetries    int
-	httpClient    *http.Client
-	baseURLs      map[string]string
-	nowFn         func() time.Time
+	store              *store.Store
+	defaultRegion      string
+	cacheTTL           time.Duration
+	seriesCacheTTL     time.Duration
+	minRequestInterval time.Duration
+	maxRetries         int
+	httpClient         *http.Client
+	baseURLs           map[string]string
+	nowFn              func() time.Time
+
+	rateMu    sync.Mutex
+	lastReqAt time.Time
 }
 
 // NewClient constructs a configured Audible Client.
@@ -98,9 +119,19 @@ func NewClient(opts ClientOptions) *Client {
 	if ttl <= 0 {
 		ttl = defaultCacheTTL
 	}
+	seriesTTL := opts.SeriesCacheTTL
+	if seriesTTL <= 0 {
+		seriesTTL = defaultSeriesCacheTTL
+	}
 	timeout := opts.RequestTimeout
 	if timeout <= 0 {
 		timeout = defaultRequestTimeout
+	}
+	minInterval := opts.MinRequestInterval
+	if minInterval == 0 {
+		minInterval = defaultMinRequestInterval
+	} else if minInterval < 0 {
+		minInterval = 0
 	}
 	maxRetries := opts.MaxRetries
 	if maxRetries <= 0 {
@@ -109,6 +140,10 @@ func NewClient(opts ClientOptions) *Client {
 	httpClient := opts.HTTPClient
 	if httpClient == nil {
 		httpClient = &http.Client{Timeout: timeout}
+	}
+	nowFn := opts.NowFn
+	if nowFn == nil {
+		nowFn = func() time.Time { return time.Now().UTC() }
 	}
 
 	baseURLs := make(map[string]string, len(SupportedRegions))
@@ -122,13 +157,15 @@ func NewClient(opts ClientOptions) *Client {
 	}
 
 	return &Client{
-		store:         opts.Store,
-		defaultRegion: defRegion,
-		cacheTTL:      ttl,
-		maxRetries:    maxRetries,
-		httpClient:    httpClient,
-		baseURLs:      baseURLs,
-		nowFn:         func() time.Time { return time.Now().UTC() },
+		store:              opts.Store,
+		defaultRegion:      defRegion,
+		cacheTTL:           ttl,
+		seriesCacheTTL:     seriesTTL,
+		minRequestInterval: minInterval,
+		maxRetries:         maxRetries,
+		httpClient:         httpClient,
+		baseURLs:           baseURLs,
+		nowFn:              nowFn,
 	}
 }
 
@@ -285,9 +322,38 @@ func CleanSearchQuery(raw string) string {
 	}
 }
 
+func (c *Client) waitPoliteRateLimit(ctx context.Context) error {
+	if c.minRequestInterval <= 0 {
+		return nil
+	}
+	c.rateMu.Lock()
+	now := time.Now()
+	var wait time.Duration
+	if !c.lastReqAt.IsZero() {
+		nextAllowed := c.lastReqAt.Add(c.minRequestInterval)
+		if nextAllowed.After(now) {
+			wait = nextAllowed.Sub(now)
+			c.lastReqAt = nextAllowed
+		} else {
+			c.lastReqAt = now
+		}
+	} else {
+		c.lastReqAt = now
+	}
+	c.rateMu.Unlock()
+
+	if wait > 0 {
+		return sleepContext(ctx, wait)
+	}
+	return nil
+}
+
 func (c *Client) getWithRetry(ctx context.Context, endpoint string) ([]byte, int, error) {
 	var lastErr error
 	for attempt := 0; attempt <= c.maxRetries; attempt++ {
+		if err := c.waitPoliteRateLimit(ctx); err != nil {
+			return nil, 0, err
+		}
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 		if err != nil {
 			return nil, 0, fmt.Errorf("building audible request: %w", err)
@@ -353,6 +419,23 @@ func sleepContext(ctx context.Context, d time.Duration) error {
 	}
 }
 
+type rawAudibleSeriesRef struct {
+	ASIN     string `json:"asin"`
+	Title    string `json:"title"`
+	Sequence string `json:"sequence"`
+	URL      string `json:"url"`
+}
+
+type rawAudibleRelationship struct {
+	ASIN                  string `json:"asin"`
+	RelationshipToProduct string `json:"relationship_to_product"`
+	RelationshipType      string `json:"relationship_type"`
+	Sequence              string `json:"sequence"`
+	Sort                  string `json:"sort"`
+	Title                 string `json:"title"`
+	URL                   string `json:"url"`
+}
+
 type rawAudibleProduct struct {
 	ASIN             string `json:"asin"`
 	Title            string `json:"title"`
@@ -369,10 +452,8 @@ type rawAudibleProduct struct {
 	Narrators []struct {
 		Name string `json:"name"`
 	} `json:"narrators"`
-	Series []struct {
-		Title    string `json:"title"`
-		Sequence string `json:"sequence"`
-	} `json:"series"`
+	Series          []rawAudibleSeriesRef    `json:"series"`
+	Relationships   []rawAudibleRelationship `json:"relationships"`
 	CategoryLadders []struct {
 		Ladder []struct {
 			Name string `json:"name"`
@@ -395,10 +476,16 @@ func normalizeProduct(raw rawAudibleProduct, region string) Product {
 		}
 	}
 
-	var series, seq string
-	if len(raw.Series) > 0 {
+	seriesRefs := extractParentSeriesRefs(raw)
+	var series, seq, seriesASIN string
+	if len(seriesRefs) > 0 {
+		series = seriesRefs[0].Title
+		seq = seriesRefs[0].Sequence
+		seriesASIN = seriesRefs[0].ASIN
+	} else if len(raw.Series) > 0 {
 		series = strings.TrimSpace(raw.Series[0].Title)
 		seq = strings.TrimSpace(raw.Series[0].Sequence)
+		seriesASIN = extractASINFromStringOrURL(raw.Series[0].ASIN, raw.Series[0].URL)
 	}
 
 	seenGenre := make(map[string]struct{})
@@ -418,6 +505,7 @@ func normalizeProduct(raw rawAudibleProduct, region string) Product {
 	}
 
 	coverURL := bestCoverURL(raw.ProductImages)
+	releaseDate := normalizeReleaseDate(raw.ReleaseDate, raw.IssueDate)
 	year := parseReleaseYear(raw.ReleaseDate, raw.IssueDate)
 
 	return Product{
@@ -429,14 +517,27 @@ func normalizeProduct(raw rawAudibleProduct, region string) Product {
 		Narrator:    strings.Join(narrators, ", "),
 		Series:      series,
 		SeriesIndex: seq,
+		SeriesASIN:  seriesASIN,
+		SeriesRefs:  seriesRefs,
 		Publisher:   strings.TrimSpace(raw.PublisherName),
 		Year:        year,
+		ReleaseDate: releaseDate,
 		Language:    strings.TrimSpace(raw.Language),
 		Description: stripHTML(raw.PublisherSummary),
 		Genres:      genres,
 		CoverURL:    coverURL,
 		DurationSec: float64(raw.RuntimeLengthMin * 60),
 	}
+}
+
+func normalizeReleaseDate(dates ...string) string {
+	for _, raw := range dates {
+		s := strings.TrimSpace(raw)
+		if len(s) >= 10 && s[4] == '-' && s[7] == '-' {
+			return s[:10]
+		}
+	}
+	return ""
 }
 
 func bestCoverURL(images map[string]string) string {

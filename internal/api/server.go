@@ -129,6 +129,7 @@ func NewServer(opts ServerOptions) (*Server, error) {
 			RequestTimeout: opts.Config.Audible.RequestTimeout,
 		})
 	}
+	pipe.SetAudible(aud)
 
 	tmpl, err := template.ParseFS(web.Assets, "templates/*.html", "templates/partials/*.html")
 	if err != nil {
@@ -210,7 +211,14 @@ func (s *Server) registerRoutes() error {
 	s.mux.HandleFunc("POST /api/library/normalize/preview", s.handlePreviewBatchNormalizeAPI)
 	s.mux.HandleFunc("POST /api/library/normalize", s.handleEnqueueBatchNormalizeAPI)
 	s.mux.HandleFunc("GET /api/library/series", s.handleListLibrarySeriesAPI)
+	s.mux.HandleFunc("POST /api/library/series/sync", s.handleSyncLibrarySeriesAPI)
 	s.mux.HandleFunc("GET /api/library/series/{key}", s.handleGetLibrarySeriesAPI)
+	s.mux.HandleFunc("POST /api/library/series/{key}/watch", s.handleToggleSeriesWatchAPI)
+	s.mux.HandleFunc("POST /api/library/series/{key}/check", s.handleCheckSingleSeriesAPI)
+	s.mux.HandleFunc("POST /api/library/series/{key}/audible-id", s.handleSetSeriesAudibleIDAPI)
+	s.mux.HandleFunc("POST /api/library/series/{key}/ignore", s.handleIgnoreSeriesEntryAPI)
+	s.mux.HandleFunc("POST /api/library/series/{key}/unignore", s.handleUnignoreSeriesEntryAPI)
+	s.mux.HandleFunc("DELETE /api/library/series/{key}/ignore", s.handleUnignoreSeriesEntryAPI)
 	s.mux.HandleFunc("GET /api/library/duplicates", s.handleListLibraryDuplicatesAPI)
 	s.mux.HandleFunc("POST /api/library/duplicates/scan", s.handleEnqueueLibraryDuplicateScanAPI)
 	s.mux.HandleFunc("POST /api/library/duplicates/groups/{id}/move-holding", s.handleMoveDuplicateLoserAPI)
@@ -256,7 +264,13 @@ func (s *Server) registerRoutes() error {
 	s.mux.HandleFunc("POST /ui/library/health/normalize/preview", s.handleNormalizePreviewUI)
 	s.mux.HandleFunc("POST /ui/library/health/normalize", s.handleEnqueueNormalizeUI)
 	s.mux.HandleFunc("GET /ui/library/series/list", s.handleLibrarySeriesListUI)
+	s.mux.HandleFunc("POST /ui/library/series/sync", s.handleSyncLibrarySeriesUI)
 	s.mux.HandleFunc("GET /ui/library/series/{key}/books", s.handleLibrarySeriesBooksUI)
+	s.mux.HandleFunc("POST /ui/library/series/{key}/watch", s.handleToggleSeriesWatchUI)
+	s.mux.HandleFunc("POST /ui/library/series/{key}/check", s.handleCheckSingleSeriesUI)
+	s.mux.HandleFunc("POST /ui/library/series/{key}/audible-id", s.handleSetSeriesAudibleIDUI)
+	s.mux.HandleFunc("POST /ui/library/series/{key}/ignore", s.handleIgnoreSeriesEntryUI)
+	s.mux.HandleFunc("POST /ui/library/series/{key}/unignore", s.handleUnignoreSeriesEntryUI)
 	s.mux.HandleFunc("GET /ui/library/duplicates/list", s.handleLibraryDuplicatesListUI)
 	s.mux.HandleFunc("POST /ui/library/duplicates/scan", s.handleLibraryDuplicatesScanUI)
 	s.mux.HandleFunc("POST /ui/library/duplicates/groups/{id}/move-holding", s.handleMoveDuplicateLoserUI)

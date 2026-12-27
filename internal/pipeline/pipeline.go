@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/waywalkerxp/forgego/internal/audible"
 	"github.com/waywalkerxp/forgego/internal/config"
 	"github.com/waywalkerxp/forgego/internal/identity"
 	"github.com/waywalkerxp/forgego/internal/media"
@@ -72,14 +73,16 @@ type RunSummary struct {
 // Pipeline coordinates deterministic audiobook ingestion, conversion, tagging,
 // shelving, duplicate FORGE_ID conflict detection, and rollback.
 type Pipeline struct {
-	cfg    config.Config
-	store  *store.Store
-	logger *slog.Logger
+	cfg     config.Config
+	store   *store.Store
+	logger  *slog.Logger
+	audible *audible.Client
 
 	scanMu      sync.Mutex
 	uploadMu    sync.Mutex
 	normalizeMu sync.Mutex
 	dupScanMu   sync.Mutex
+	seriesMu    sync.Mutex
 
 	archMu         sync.Mutex
 	archMatchCache map[string]cachedArchiveMatch
@@ -95,6 +98,11 @@ func New(cfg config.Config, st *store.Store, logger *slog.Logger) *Pipeline {
 		store:  st,
 		logger: logger,
 	}
+}
+
+// SetAudible attaches an Audible catalog client used by Stage 6 series watchlist syncs.
+func (p *Pipeline) SetAudible(client *audible.Client) {
+	p.audible = client
 }
 
 // Scan inspects incoming_dir for candidates and pending archives without mutating disk.
