@@ -44,7 +44,7 @@ ForgeGo/
 ```
 
 ### Key Architectural Guarantees
-- **Single Self-Contained Binary:** Pure-Go SQLite (`modernc.org/sqlite`), embedded Go `html/template` views, and vendored `htmx.min.js` + `sse.js` are compiled into one binary with zero Node/JS build steps and zero runtime CDN dependencies.
+- **Single Self-Contained Binary:** Pure-Go SQLite (`modernc.org/sqlite`), embedded Go `html/template` views (4-tab workflow navigation, right-aligned live SSE Jobs status pill & Settings gear, and Library lens shell), and vendored `htmx.min.js` + `sse.js` are compiled into one binary with zero Node/JS build steps and zero runtime CDN dependencies.
 - **SQLite WAL Concurrency:** File-backed databases open in WAL mode with a single-connection `BEGIN IMMEDIATE` writer pool and a bounded multi-connection `query_only(ON)` reader pool, plus `busy_timeout` and `foreign_keys(ON)`.
 - **Immutable Media Identity:** Every tracked book receives a permanent UUIDv7 `FORGE_ID` written into its native container tag (`----:com.apple.iTunes:FORGE_ID` for M4B/MP4, `TXXX:FORGE_ID` for MP3, `FORGE_ID` Vorbis comment for FLAC/OGG) paired with a partial SHA-256 content fingerprint (first 1 MiB + last 1 MiB + duration + byte size). All mutable workflow state lives exclusively in SQLite.
 

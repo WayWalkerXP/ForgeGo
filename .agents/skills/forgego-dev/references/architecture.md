@@ -73,7 +73,7 @@ Current schema version: **v9**.
   - `GET /api/archive`, `GET /api/archive/{id}/cover`, `POST /api/archive/{id}/reviewed`, `POST /api/archive/delete-reviewed`, `DELETE /api/archive/{id}`
   - `GET/PUT /api/settings`, `POST /api/settings/models`, `GET/POST /api/prompts`
 - **HTMX fragments**:
-  - `/ui/nav/counts`, `/ui/incoming/table`, `/ui/incoming/{id}/tracks`, `/ui/books/table`, `/ui/player/{id}` (optional `?track=<rel_path>`)
+  - `/ui/nav/counts`, `/ui/incoming/table`, `/ui/incoming/{id}/tracks`, `/ui/library/lens`, `/ui/books/table`, `/ui/player/{id}` (optional `?track=<rel_path>`)
   - `/ui/books/{id}/{modal,metadata,ready,audible/search,audible/compare,duplicate,duplicate/resolve,clean,delete,delete-confirm,delete-file}`
   - `/ui/proposals/{list,acknowledge-resolved,{id},{id}/approve,{id}/reject,{id}/revert,{id}/acknowledge}`
   - `/ui/jobs/{table,{id}/cancel}`, `/ui/operations/{table,{id}/revert}`
@@ -81,8 +81,10 @@ Current schema version: **v9**.
   - `/ui/settings/{save,clear-key,models,prompt}`
   - `/ui/actions/{scan,run,library-sync}`
 
-## Web UI Table Columns
+## Web UI Layout & Table Columns
 
+- **Top Navigation (`web/templates/layout.html`):** 4 primary workflow tabs (`Incoming`, `Library`, `Review`, `Archive`) on the left, with right-aligned utility chrome (`Jobs` live SSE status pill linking to `/jobs` showing calm `Idle` vs pulsing `N active`, compact `Settings` gear icon linking to `/settings`, `Theme`, and SSE indicator). All counters and the Jobs status pill share the single `<body hx-ext="sse" sse-connect="/api/events">` stream via `/ui/nav/counts` OOB swaps.
+- **Library Lens Shell (`web/templates/library.html`):** Single-row segmented lens switcher inside `#library-lens-root` (`?lens=all`, HTMX swap via `/ui/library/lens`). `#mini-player` lives outside `<main class="workspace">` so playback survives lens and table updates.
 - Incoming & Library tables include the narrow `Br/Ch` column (`128/2`) between
   `Fmt` and `Duration` (taking width from `Series`).
 - Column headers are clickable to sort ascending/descending across the full

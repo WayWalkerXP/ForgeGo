@@ -85,11 +85,12 @@ Available placeholders: `<author>`, `<album>`, `<title>`, `<subtitle>`, `<series
 The Web UI is served at `http://<host>:<port>/` with a **Gruvbox Dark** default and a **Theme** button in the top bar for Gruvbox Light. Live updates stream automatically over `/api/events` (SSE).
 
 ### Top Bar Controls
-- **Tabs:** `Library` (book count), `Review Inbox` (pending proposal badge), `Jobs & History` (active job badge), `Settings`.
-- **Actions:** `Scan` (enqueues a scan job), `Run Pipeline` (enqueues a full pipeline run), `Theme` (Gruvbox Dark/Light toggle).
+- **Primary Workflow Tabs:** `Incoming`, `Library`, `Review` (pending proposal badge), and `Archive` (all updated live via SSE).
+- **Right-Aligned Actions & Utilities:** `Scan Incoming`, `Run Ready`, live **Jobs** status pill (calm `Idle` vs pulsing `N active`, linking to `/jobs`), **Settings** gear icon (linking to `/settings`), `Theme` (Gruvbox Dark/Light toggle), and SSE connection indicator.
 
 ### Views & Keyboard Shortcuts
-1. **Library (`/`):**
+1. **Incoming (`/`) & Library (`/library`):**
+   - **Library Lens Bar:** Single-row segmented lens switcher inside the Library toolbar (`All Books`, `?lens=all`) built to host future management lenses while keeping `#mini-player` outside swapped regions so playback continues uninterrupted.
    - Information-dense `26px` monospace table (`FORGE_ID` prefix, status badge, author, title, series, format, duration, ASIN, and per-book **▶** sampling player, **Edit**, **Audible**, and **AI** actions).
    - **Audiobook Sampling Player (`▶`):** Streams audio over HTTP Range requests (`GET /api/audio/{id}`) with `-15s` / `+15s` skip and `1x` / `1.5x` / `2x` speed controls. Opens in a floating Document Picture-in-Picture window when supported, or falls back to a persistent bottom-right mini-player that stays active across table updates and metadata edits.
    - **Single-File Upload Modal (`Upload` on Incoming):** Drag-and-drop or browse for one or more single-file audiobooks (`.m4b`, `.m4a`, `.mp3`, `.flac`, `.ogg`, `.opus`, `.aac`). Files stream sequentially with per-file progress bars, reject folder drops and unsupported extensions inline, auto-suffix filename collisions instead of overwriting, and refresh the Incoming table automatically.

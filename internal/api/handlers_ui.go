@@ -34,8 +34,18 @@ type navCounts struct {
 	LibraryBooks     int
 	TotalBooks       int
 	PendingProposals int
+	RunningJobs      int
+	QueuedJobs       int
 	ActiveJobs       int
 	ArchivedItems    int
+}
+
+type libraryLensItemVM struct {
+	ID     string
+	Label  string
+	Href   string
+	HXGet  string
+	Active bool
 }
 
 type bookRowVM struct {
@@ -294,6 +304,8 @@ type pageVM struct {
 	StatusFilter     string
 	SortBy           string
 	SortDir          string
+	LibraryLens      string
+	LibraryLenses    []libraryLensItemVM
 	Pager            pagerVM
 	Books            []bookRowVM
 	ShownCount       int
@@ -352,6 +364,8 @@ func (s *Server) loadNavCounts(ctx context.Context) navCounts {
 		LibraryBooks:     library,
 		TotalBooks:       total,
 		PendingProposals: len(pending),
+		RunningJobs:      len(running),
+		QueuedJobs:       len(queued),
 		ActiveJobs:       len(running) + len(queued),
 		ArchivedItems:    s.pipeline.CountArchiveEntries(),
 	}
@@ -404,7 +418,29 @@ func (s *Server) handleIncomingTableUI(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(out.Bytes())
 }
 
-func (s *Server) handleLibraryPage(w http.ResponseWriter, r *http.Request) {
+func normalizeLibraryLens(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", "all":
+		return "all"
+	default:
+		return "all"
+	}
+}
+
+func buildLibraryLenses(activeLens string) []libraryLensItemVM {
+	return []libraryLensItemVM{
+		{
+			ID:     "all",
+			Label:  "All Books",
+			Href:   "/library?lens=all",
+			HXGet:  "/ui/library/lens?lens=all",
+			Active: activeLens == "all",
+		},
+	}
+}
+
+func (s *Server) buildLibraryPageVM(r *http.Request) pageVM {
+	lens := normalizeLibraryLens(r.URL.Query().Get("lens"))
 	q := strings.TrimSpace(r.URL.Query().Get("q"))
 	field := normalizeSearchField(r.URL.Query().Get("field"))
 	disp := strings.TrimSpace(r.URL.Query().Get("disposition"))
@@ -413,7 +449,7 @@ func (s *Server) handleLibraryPage(w http.ResponseWriter, r *http.Request) {
 	page := parsePageParam(r)
 	counts := s.loadNavCounts(r.Context())
 	rows, pager := s.queryLibraryRows(r.Context(), q, field, disp, sortBy, sortDir, page, counts.LibraryBooks)
-	s.renderTemplate(w, "layout", pageVM{
+	return pageVM{
 		Title:         "Library",
 		ActiveTab:     "library",
 		Counts:        counts,
@@ -422,12 +458,22 @@ func (s *Server) handleLibraryPage(w http.ResponseWriter, r *http.Request) {
 		Disposition:   disp,
 		SortBy:        sortBy,
 		SortDir:       sortDir,
+		LibraryLens:   lens,
+		LibraryLenses: buildLibraryLenses(lens),
 		Pager:         pager,
 		Books:         rows,
 		ShownCount:    len(rows),
 		TotalTabCount: counts.LibraryBooks,
 		CountSummary:  pager.SummaryText,
-	})
+	}
+}
+
+func (s *Server) handleLibraryPage(w http.ResponseWriter, r *http.Request) {
+	s.renderTemplate(w, "layout", s.buildLibraryPageVM(r))
+}
+
+func (s *Server) handleLibraryLensUI(w http.ResponseWriter, r *http.Request) {
+	s.renderTemplate(w, "library_lens_content", s.buildLibraryPageVM(r))
 }
 
 func (s *Server) handleBooksTableUI(w http.ResponseWriter, r *http.Request) {
@@ -1488,9 +1534,14 @@ func writeNavPillsOOB(out *bytes.Buffer, counts navCounts) {
 		out.WriteString(`<span id="nav-pill-review" class="pill" hx-swap-oob="outerHTML">0</span>`)
 	}
 	if counts.ActiveJobs > 0 {
-		fmt.Fprintf(out, `<span id="nav-pill-jobs" class="pill pill-ok" hx-swap-oob="outerHTML">%d</span>`, counts.ActiveJobs)
+		tip := fmt.Sprintf("%d active (%d running, %d queued) - click for Jobs & History", counts.ActiveJobs, counts.RunningJobs, counts.QueuedJobs)
+		fmt.Fprintf(out,
+			`<span id="nav-pill-jobs" class="jobs-pill is-active" title="%s" hx-swap-oob="outerHTML"><span class="jobs-dot is-pulsing" aria-hidden="true"></span><span class="jobs-label">Jobs</span><span class="pill pill-ok">%d active</span></span>`,
+			template.HTMLEscapeString(tip),
+			counts.ActiveJobs,
+		)
 	} else {
-		out.WriteString(`<span id="nav-pill-jobs" class="pill pill-ok" style="display:none;" hx-swap-oob="outerHTML">0</span>`)
+		out.WriteString(`<span id="nav-pill-jobs" class="jobs-pill is-idle" title="Job queue idle - click for Jobs &amp; History" hx-swap-oob="outerHTML"><span class="jobs-dot" aria-hidden="true"></span><span class="jobs-label">Jobs</span><span class="jobs-idle-tag">Idle</span></span>`)
 	}
 	fmt.Fprintf(out, `<span id="nav-pill-archive" class="pill" hx-swap-oob="outerHTML">%d</span>`, counts.ArchivedItems)
 }

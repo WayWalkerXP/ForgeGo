@@ -1,24 +1,44 @@
-{{define "library_view"}}
+{{define "library_lens_bar"}}
+<div class="lens-bar" role="tablist" aria-label="Library lenses">
+  {{range .LibraryLenses}}
+    <a class="lens-seg {{if .Active}}active{{end}}"
+       role="tab"
+       aria-selected="{{if .Active}}true{{else}}false{{end}}"
+       data-lens="{{.ID}}"
+       href="{{.Href}}"
+       hx-get="{{.HXGet}}"
+       hx-target="#library-lens-root"
+       hx-swap="innerHTML"
+       hx-push-url="{{.Href}}">{{.Label}}</a>
+  {{end}}
+</div>
+{{end}}
+
+{{define "library_lens_content"}}
 <div class="toolbar">
-  <form id="book-filter-form"
-        class="toolbar-group"
-        hx-get="/ui/books/table"
-        hx-target="#books-table-body"
-        hx-trigger="input changed delay:200ms from:#book-search, change from:#book-search-field, change from:#book-disposition, forgeSortChanged from:body, forgePageChanged from:body"
-        onsubmit="return false;">
-    {{template "book_search_field_select" .SearchField}}
-    <input id="book-search" type="text" name="q" value="{{.Search}}" placeholder="Filter all fields… (/)" style="width: 280px;">
-    <select id="book-disposition" name="disposition">
-      <option value="">All library</option>
-      <option value="shelved" {{if eq .Disposition "shelved"}}selected{{end}}>shelved</option>
-      <option value="missing" {{if eq .Disposition "missing"}}selected{{end}}>missing</option>
-      <option value="missing_asin" {{if eq .Disposition "missing_asin"}}selected{{end}}>missing ASIN</option>
-      <option value="duplicates" {{if eq .Disposition "duplicates"}}selected{{end}}>duplicates</option>
-    </select>
-    <input id="book-sort" type="hidden" name="sort" value="{{.SortBy}}">
-    <input id="book-dir" type="hidden" name="dir" value="{{.SortDir}}">
-    <input id="book-page" type="hidden" name="page" value="{{.Pager.Page}}">
-  </form>
+  <div class="toolbar-group">
+    {{template "library_lens_bar" .}}
+    <span class="toolbar-divider" aria-hidden="true"></span>
+    <form id="book-filter-form"
+          class="toolbar-group"
+          hx-get="/ui/books/table"
+          hx-target="#books-table-body"
+          hx-trigger="input changed delay:200ms from:#book-search, change from:#book-search-field, change from:#book-disposition, forgeSortChanged from:body, forgePageChanged from:body"
+          onsubmit="return false;">
+      {{template "book_search_field_select" .SearchField}}
+      <input id="book-search" type="text" name="q" value="{{.Search}}" placeholder="Filter all fields… (/)" style="width: 240px;">
+      <select id="book-disposition" name="disposition">
+        <option value="">All library</option>
+        <option value="shelved" {{if eq .Disposition "shelved"}}selected{{end}}>shelved</option>
+        <option value="missing" {{if eq .Disposition "missing"}}selected{{end}}>missing</option>
+        <option value="missing_asin" {{if eq .Disposition "missing_asin"}}selected{{end}}>missing ASIN</option>
+        <option value="duplicates" {{if eq .Disposition "duplicates"}}selected{{end}}>duplicates</option>
+      </select>
+      <input id="book-sort" type="hidden" name="sort" value="{{.SortBy}}">
+      <input id="book-dir" type="hidden" name="dir" value="{{.SortDir}}">
+      <input id="book-page" type="hidden" name="page" value="{{.Pager.Page}}">
+    </form>
+  </div>
   <div class="toolbar-group">
     <div id="table-pager" class="pager-group">{{template "table_pager" .Pager}}</div>
     <button class="btn"
@@ -56,5 +76,11 @@
       {{template "books_rows" .Books}}
     </tbody>
   </table>
+</div>
+{{end}}
+
+{{define "library_view"}}
+<div id="library-lens-root" class="lens-workspace" data-active-lens="{{.LibraryLens}}">
+  {{template "library_lens_content" .}}
 </div>
 {{end}}

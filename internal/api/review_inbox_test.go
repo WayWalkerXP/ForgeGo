@@ -229,7 +229,7 @@ func TestNavCountsUI_LiveSSETriggerAndOOBPills(t *testing.T) {
 		t.Errorf("nav counts trigger should not subscribe to high-frequency sse:job.progress")
 	}
 
-	// Empty state: all zero, jobs pill hidden.
+	// Empty state: all zero, jobs status pill renders calm Idle state.
 	rec := httptest.NewRecorder()
 	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/ui/nav/counts", nil))
 	if rec.Code != http.StatusOK {
@@ -240,7 +240,7 @@ func TestNavCountsUI_LiveSSETriggerAndOOBPills(t *testing.T) {
 		`<span id="nav-pill-incoming" class="pill" hx-swap-oob="outerHTML">0</span>`,
 		`<span id="nav-pill-library" class="pill" hx-swap-oob="outerHTML">0</span>`,
 		`<span id="nav-pill-review" class="pill" hx-swap-oob="outerHTML">0</span>`,
-		`<span id="nav-pill-jobs" class="pill pill-ok" style="display:none;" hx-swap-oob="outerHTML">0</span>`,
+		`<span id="nav-pill-jobs" class="jobs-pill is-idle" title="Job queue idle - click for Jobs &amp; History" hx-swap-oob="outerHTML"><span class="jobs-dot" aria-hidden="true"></span><span class="jobs-label">Jobs</span><span class="jobs-idle-tag">Idle</span></span>`,
 	} {
 		if !strings.Contains(emptyHTML, want) {
 			t.Errorf("empty /ui/nav/counts missing %q\nbody:\n%s", want, emptyHTML)
@@ -273,7 +273,7 @@ func TestNavCountsUI_LiveSSETriggerAndOOBPills(t *testing.T) {
 		`<span id="nav-pill-incoming" class="pill" hx-swap-oob="outerHTML">1</span>`,
 		`<span id="nav-pill-library" class="pill" hx-swap-oob="outerHTML">1</span>`,
 		`<span id="nav-pill-review" class="pill pill-warn" hx-swap-oob="outerHTML">1</span>`,
-		`<span id="nav-pill-jobs" class="pill pill-ok" hx-swap-oob="outerHTML">1</span>`,
+		`<span id="nav-pill-jobs" class="jobs-pill is-active" title="1 active (0 running, 1 queued) - click for Jobs &amp; History" hx-swap-oob="outerHTML"><span class="jobs-dot is-pulsing" aria-hidden="true"></span><span class="jobs-label">Jobs</span><span class="pill pill-ok">1 active</span></span>`,
 	} {
 		if !strings.Contains(popHTML, want) {
 			t.Errorf("populated /ui/nav/counts missing %q\nbody:\n%s", want, popHTML)
