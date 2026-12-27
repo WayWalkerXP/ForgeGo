@@ -4,9 +4,10 @@
         class="toolbar-group"
         hx-get="/ui/books/table"
         hx-target="#books-table-body"
-        hx-trigger="input changed delay:200ms from:#book-search, change from:#book-disposition, forgeSortChanged from:body"
+        hx-trigger="input changed delay:200ms from:#book-search, change from:#book-search-field, change from:#book-disposition, forgeSortChanged from:body, forgePageChanged from:body"
         onsubmit="return false;">
-    <input id="book-search" type="text" name="q" value="{{.Search}}" placeholder="Filter library author, title, series, narrator, ASIN… (/)" style="width: 340px;">
+    {{template "book_search_field_select" .SearchField}}
+    <input id="book-search" type="text" name="q" value="{{.Search}}" placeholder="Filter all fields… (/)" style="width: 280px;">
     <select id="book-disposition" name="disposition">
       <option value="">All library</option>
       <option value="shelved" {{if eq .Disposition "shelved"}}selected{{end}}>shelved</option>
@@ -16,9 +17,10 @@
     </select>
     <input id="book-sort" type="hidden" name="sort" value="{{.SortBy}}">
     <input id="book-dir" type="hidden" name="dir" value="{{.SortDir}}">
+    <input id="book-page" type="hidden" name="page" value="{{.Pager.Page}}">
   </form>
   <div class="toolbar-group">
-    <span id="library-count-summary" class="muted">{{.CountSummary}}</span>
+    <div id="table-pager" class="pager-group">{{template "table_pager" .Pager}}</div>
     <button class="btn"
             hx-post="/ui/actions/library-sync"
             hx-target="#toast-area"
@@ -26,13 +28,13 @@
             title="On-demand scan of library_dir using .forge_id sidecars (does not rewrite audio files)">
       Import / Sync Library
     </button>
-    <span class="muted"><span class="kbd">/</span> search · <span class="kbd">j</span>/<span class="kbd">k</span> select</span>
+    <span class="muted"><span class="kbd">/</span> search · <span class="kbd">[</span>/<span class="kbd">]</span> page · <span class="kbd">j</span>/<span class="kbd">k</span> select</span>
   </div>
 </div>
 
 <div class="table-wrap"
      hx-get="/ui/books/table"
-     hx-include="#book-search,#book-disposition,#book-sort,#book-dir"
+     hx-include="#book-search-field,#book-search,#book-disposition,#book-sort,#book-dir,#book-page"
      hx-trigger="sse:book.updated, sse:proposal.created, sse:proposal.resolved, sse:operation.reverted, forgeBookSaved from:body, forgeBookDeleted from:body"
      hx-target="#books-table-body">
   <table class="dense">

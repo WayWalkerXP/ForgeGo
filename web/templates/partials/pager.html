@@ -1,0 +1,38 @@
+{{define "book_search_field_select"}}
+<select id="book-search-field" name="field" aria-label="Search field" title="Choose which metadata field to search">
+  <option value="" {{if eq . ""}}selected{{end}}>All fields</option>
+  <option value="author" {{if eq . "author"}}selected{{end}}>Author</option>
+  <option value="title" {{if eq . "title"}}selected{{end}}>Title</option>
+  <option value="subtitle" {{if eq . "subtitle"}}selected{{end}}>Subtitle</option>
+  <option value="series" {{if eq . "series"}}selected{{end}}>Series</option>
+  <option value="narrator" {{if eq . "narrator"}}selected{{end}}>Narrator</option>
+  <option value="asin" {{if eq . "asin"}}selected{{end}}>ASIN</option>
+  <option value="path" {{if eq . "path"}}selected{{end}}>Path / File</option>
+  <option value="id" {{if eq . "id"}}selected{{end}}>FORGE_ID</option>
+</select>
+{{end}}
+
+{{define "table_pager"}}
+<span class="pager-summary muted">{{.SummaryText}}</span>
+{{if gt .TotalPages 1}}
+<div class="pager-controls" role="navigation" aria-label="Pagination">
+  <button id="btn-page-first" type="button" class="btn btn-xs" onclick="forgeGoToPage(1)" {{if not .HasPrev}}disabled{{end}} title="First page">«</button>
+  <button id="btn-page-prev" type="button" class="btn btn-xs" onclick="forgeGoToPage({{.PrevPage}})" {{if not .HasPrev}}disabled{{end}} title="Previous page ([)">‹ Prev</button>
+  <span class="pager-page-label muted">
+    <input id="pager-jump-input"
+           type="number"
+           class="pager-jump-input"
+           min="1"
+           max="{{.TotalPages}}"
+           value="{{.Page}}"
+           aria-label="Page number"
+           title="Jump to page (1-{{.TotalPages}})"
+           onkeydown="if (event.key === 'Enter') { event.preventDefault(); this.dataset.submittedVal = this.value; forgeGoToPage(this.value); }"
+           onchange="if (this.dataset.submittedVal !== this.value) { forgeGoToPage(this.value); } delete this.dataset.submittedVal;">
+    / {{.TotalPages}}
+  </span>
+  <button id="btn-page-next" type="button" class="btn btn-xs" onclick="forgeGoToPage({{.NextPage}})" {{if not .HasNext}}disabled{{end}} title="Next page (])">Next ›</button>
+  <button id="btn-page-last" type="button" class="btn btn-xs" onclick="forgeGoToPage({{.TotalPages}})" {{if not .HasNext}}disabled{{end}} title="Last page">»</button>
+</div>
+{{end}}
+{{end}}

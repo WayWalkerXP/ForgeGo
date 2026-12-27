@@ -262,3 +262,85 @@ func TestStore_LibraryMissingASINAndDuplicatesFilter(t *testing.T) {
 		}
 	}
 }
+
+func TestStore_BookSearchFieldScopingAndPagination(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	st := openTestStore(t)
+
+	seed := []store.Book{
+		{ForgeID: "01920000-0000-7000-8000-00000000a001", RelativePath: "p1/book1.m4b", Disposition: store.DispositionShelved, Author: "Zircon Author", Title: "Alpha"},
+		{ForgeID: "01920000-0000-7000-8000-00000000a002", RelativePath: "p2/book2.m4b", Disposition: store.DispositionShelved, Author: "Beta", Title: "Zircon Title"},
+		{ForgeID: "01920000-0000-7000-8000-00000000a003", RelativePath: "p3/book3.m4b", Disposition: store.DispositionShelved, Author: "Gamma", Title: "Gamma Book", Subtitle: "Zircon Subtitle"},
+		{ForgeID: "01920000-0000-7000-8000-00000000a004", RelativePath: "p4/book4.m4b", Disposition: store.DispositionShelved, Author: "Delta", Title: "Delta Book", Series: "Zircon Series"},
+		{ForgeID: "01920000-0000-7000-8000-00000000a005", RelativePath: "p5/book5.m4b", Disposition: store.DispositionShelved, Author: "Epsilon", Title: "Epsilon Book", Narrator: "Zircon Narrator"},
+		{ForgeID: "01920000-0000-7000-8000-00000000a006", RelativePath: "p6/book6.m4b", Disposition: store.DispositionShelved, Author: "Zeta", Title: "Zeta Book", AudibleASIN: "B00ZIRCON1"},
+		{ForgeID: "01920000-0000-7000-8000-00000000a007", RelativePath: "folder/zircon_file.m4b", Disposition: store.DispositionShelved, Author: "Eta", Title: "Eta Book"},
+		{ForgeID: "01920000-0000-7000-8000-00000000zirc", RelativePath: "p8/book8.m4b", Disposition: store.DispositionShelved, Author: "Theta", Title: "Theta Book"},
+	}
+	for _, b := range seed {
+		if _, err := st.CreateBook(ctx, b); err != nil {
+			t.Fatalf("CreateBook %s: %v", b.ForgeID, err)
+		}
+	}
+
+	// Default ("") and "all" match all 7 "zircon" text rows.
+	allMatches, err := st.ListBooks(ctx, store.BookFilter{Disposition: store.DispositionShelved, Search: "zircon"})
+	if err != nil {
+		t.Fatalf("ListBooks all: %v", err)
+	}
+	if len(allMatches) != 7 {
+		t.Fatalf("all search count = %d, want 7", len(allMatches))
+	}
+
+	// Each specific SearchField matches only its corresponding column.
+	cases := []struct {
+		field  string
+		query  string
+		wantID string
+	}{
+		{"author", "zircon", "01920000-0000-7000-8000-00000000a001"},
+		{"title", "zircon", "01920000-0000-7000-8000-00000000a002"},
+		{"subtitle", "zircon", "01920000-0000-7000-8000-00000000a003"},
+		{"series", "zircon", "01920000-0000-7000-8000-00000000a004"},
+		{"narrator", "zircon", "01920000-0000-7000-8000-00000000a005"},
+		{"asin", "zircon", "01920000-0000-7000-8000-00000000a006"},
+		{"path", "zircon", "01920000-0000-7000-8000-00000000a007"},
+		{"id", "~0000zirc", "01920000-0000-7000-8000-00000000zirc"},
+	}
+	for _, tc := range cases {
+		got, err := st.ListBooks(ctx, store.BookFilter{
+			Disposition: store.DispositionShelved,
+			Search:      tc.query,
+			SearchField: tc.field,
+		})
+		if err != nil {
+			t.Fatalf("ListBooks(field=%q): %v", tc.field, err)
+		}
+		if len(got) != 1 || got[0].ForgeID != tc.wantID {
+			t.Errorf("ListBooks(field=%q, q=%q) = %+v, want only %s", tc.field, tc.query, got, tc.wantID)
+		}
+	}
+
+	// Unknown search field must fail with ErrInvalidInput.
+	if _, err := st.ListBooks(ctx, store.BookFilter{Search: "zircon", SearchField: "password"}); !errors.Is(err, store.ErrInvalidInput) {
+		t.Fatalf("unknown SearchField err = %v, want ErrInvalidInput", err)
+	}
+
+	// Limit + Offset pagination returns disjoint pages in deterministic order.
+	p1, err := st.ListBooks(ctx, store.BookFilter{Disposition: store.DispositionShelved, SortBy: "title", SortDir: "asc", Limit: 3, Offset: 0})
+	if err != nil {
+		t.Fatalf("page 1: %v", err)
+	}
+	p2, err := st.ListBooks(ctx, store.BookFilter{Disposition: store.DispositionShelved, SortBy: "title", SortDir: "asc", Limit: 3, Offset: 3})
+	if err != nil {
+		t.Fatalf("page 2: %v", err)
+	}
+	if len(p1) != 3 || len(p2) != 3 {
+		t.Fatalf("page sizes = (%d, %d), want (3, 3)", len(p1), len(p2))
+	}
+	if p1[0].ForgeID == p2[0].ForgeID || p1[2].ForgeID == p2[0].ForgeID {
+		t.Errorf("pages overlapped: p1=%+v p2=%+v", p1, p2)
+	}
+}

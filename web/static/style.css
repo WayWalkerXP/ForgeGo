@@ -178,6 +178,44 @@ a {
   gap: 6px;
 }
 
+.pager-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.pager-summary {
+  white-space: nowrap;
+}
+
+.pager-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.pager-page-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.pager-jump-input {
+  width: 48px;
+  text-align: center;
+  padding: 1px 4px !important;
+  font-size: 11px !important;
+  -moz-appearance: textfield;
+}
+
+.pager-jump-input::-webkit-outer-spin-button,
+.pager-jump-input::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
 /* Inputs & Buttons */
 input[type="text"],
 input[type="password"],

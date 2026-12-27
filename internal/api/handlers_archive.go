@@ -160,8 +160,9 @@ func (s *Server) handleArchivePage(w http.ResponseWriter, r *http.Request) {
 	statusFilter := strings.TrimSpace(r.URL.Query().Get("status"))
 	sortBy := strings.TrimSpace(r.URL.Query().Get("sort"))
 	sortDir := normalizeSortDir(r.URL.Query().Get("dir"))
+	page := parsePageParam(r)
 
-	rows, totalAll, totalBytes, reviewedVM := s.queryArchiveRows(r.Context(), q, statusFilter, sortBy, sortDir)
+	rows, totalAll, pager, reviewedVM := s.queryArchiveRows(r.Context(), q, statusFilter, sortBy, sortDir, page)
 	counts := s.loadNavCounts(r.Context())
 	counts.ArchivedItems = totalAll
 
@@ -173,11 +174,12 @@ func (s *Server) handleArchivePage(w http.ResponseWriter, r *http.Request) {
 		StatusFilter:         statusFilter,
 		SortBy:               sortBy,
 		SortDir:              sortDir,
+		Pager:                pager,
 		ArchiveRows:          rows,
 		ArchiveReviewed:      reviewedVM,
 		ShownCount:           len(rows),
 		TotalTabCount:        totalAll,
-		CountSummary:         formatArchiveCountSummary(len(rows), totalAll, totalBytes, q != "" || statusFilter != ""),
+		CountSummary:         pager.SummaryText,
 		ArchiveDirConfigured: strings.TrimSpace(s.cfg.Paths.ArchiveDir) != "",
 		ArchiveDirPath:       s.cfg.Paths.ArchiveDir,
 	})
@@ -188,15 +190,9 @@ func (s *Server) handleArchiveTableUI(w http.ResponseWriter, r *http.Request) {
 	statusFilter := strings.TrimSpace(r.URL.Query().Get("status"))
 	sortBy := strings.TrimSpace(r.URL.Query().Get("sort"))
 	sortDir := normalizeSortDir(r.URL.Query().Get("dir"))
+	page := parsePageParam(r)
 
-	rows, totalAll, totalBytes, reviewedVM := s.queryArchiveRows(r.Context(), q, statusFilter, sortBy, sortDir)
-	summary := formatArchiveCountSummary(len(rows), totalAll, totalBytes, q != "" || statusFilter != "")
-
-	if trig, err := json.Marshal(map[string]any{
-		"forgeArchiveCount": map[string]string{"text": summary},
-	}); err == nil {
-		w.Header().Set("HX-Trigger", string(trig))
-	}
+	rows, _, pager, reviewedVM := s.queryArchiveRows(r.Context(), q, statusFilter, sortBy, sortDir, page)
 
 	var out bytes.Buffer
 	if err := s.templates.ExecuteTemplate(&out, "archive_rows", rows); err != nil {
@@ -205,6 +201,7 @@ func (s *Server) handleArchiveTableUI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.writeArchiveReviewedButtonOOB(&out, reviewedVM)
+	s.writeTablePagerOOB(&out, pager)
 
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	_, _ = w.Write(out.Bytes())
@@ -246,7 +243,7 @@ func (s *Server) handleDeleteArchiveEntryUI(w http.ResponseWriter, r *http.Reque
 	msg := fmt.Sprintf("Deleted archived copy %q (freed %s)", deleted.RelPath, formatBytes(deleted.TotalBytes))
 	var out bytes.Buffer
 	fmt.Fprintf(&out, `<div id="toast-area" hx-swap-oob="innerHTML"><div class="notice notice-ok">%s</div></div>`, template.HTMLEscapeString(msg))
-	_, _, _, reviewedVM := s.queryArchiveRows(r.Context(), "", "", "", "")
+	_, _, _, reviewedVM := s.queryArchiveRows(r.Context(), "", "", "", "", 1)
 	s.writeArchiveReviewedButtonOOB(&out, reviewedVM)
 	writeNavPillsOOB(&out, counts)
 
@@ -335,7 +332,7 @@ func (s *Server) fastArchiveReviewedActionVM(ctx context.Context) archiveReviewe
 	}
 
 	// Cold cache fallback (populates archMetaCache for subsequent instant clicks).
-	_, _, _, vm := s.queryArchiveRows(ctx, "", "", "", "")
+	_, _, _, vm := s.queryArchiveRows(ctx, "", "", "", "", 1)
 	return vm
 }
 
@@ -362,7 +359,7 @@ func (s *Server) handleDeleteReviewedArchiveUI(w http.ResponseWriter, r *http.Re
 		msg = fmt.Sprintf("Deleted %d reviewed archived items (freed %s)", deletedCount, formatBytes(freedBytes))
 	}
 
-	_, _, _, reviewedVM := s.queryArchiveRows(r.Context(), "", "", "", "")
+	_, _, _, reviewedVM := s.queryArchiveRows(r.Context(), "", "", "", "", 1)
 	var out bytes.Buffer
 	fmt.Fprintf(&out, `<div id="toast-area" hx-swap-oob="innerHTML"><div class="notice notice-ok">%s</div></div>`, template.HTMLEscapeString(msg))
 	s.writeArchiveReviewedButtonOOB(&out, reviewedVM)
@@ -495,11 +492,12 @@ func (s *Server) handleDeleteReviewedArchiveAPI(w http.ResponseWriter, r *http.R
 	})
 }
 
-func (s *Server) queryArchiveRows(ctx context.Context, search, statusFilter, sortBy, sortDir string) ([]archiveRowVM, int, int64, archiveReviewedActionVM) {
+func (s *Server) queryArchiveRows(ctx context.Context, search, statusFilter, sortBy, sortDir string, requestedPage int) ([]archiveRowVM, int, pagerVM, archiveReviewedActionVM) {
 	entries, err := s.pipeline.ListArchiveEntries(ctx)
 	if err != nil {
 		s.logger.Warn("failed listing archive entries", "err", err)
-		return nil, 0, 0, archiveReviewedActionVM{}
+		pager, _ := buildPagerVM(requestedPage, defaultTablePageSize, 0, 0, false, "archived item", "archived items", "")
+		return nil, 0, pager, archiveReviewedActionVM{}
 	}
 
 	totalAll := len(entries)
@@ -563,7 +561,16 @@ func (s *Server) queryArchiveRows(ctx context.Context, search, statusFilter, sor
 	s.archMetaMu.Unlock()
 
 	sortArchiveRows(rows, sortBy, sortDir)
-	return rows, totalAll, totalBytes, buildArchiveReviewedActionVM(reviewedCount, reviewedBytes, reviewedUnverifed)
+
+	filtered := strings.TrimSpace(search) != "" || strings.TrimSpace(statusFilter) != ""
+	sizeNote := ""
+	if totalAll > 0 {
+		sizeNote = formatBytes(totalBytes)
+	}
+	pager, offset := buildPagerVM(requestedPage, defaultTablePageSize, len(rows), totalAll, filtered, "archived item", "archived items", sizeNote)
+	start := min(offset, len(rows))
+	end := min(offset+defaultTablePageSize, len(rows))
+	return rows[start:end], totalAll, pager, buildArchiveReviewedActionVM(reviewedCount, reviewedBytes, reviewedUnverifed)
 }
 
 func buildArchiveReviewedActionVM(count int, totalBytes int64, unverified int) archiveReviewedActionVM {
@@ -920,20 +927,6 @@ func buildArchiveDeleteConfirm(relPath, size string, verified bool) string {
 		return fmt.Sprintf("Delete archived copy %q (%s) from archive_dir? Your verified shelved Library M4B will NOT be touched.", relPath, size)
 	}
 	return fmt.Sprintf("WARNING: No valid shelved M4B was confirmed for %q (%s). Permanently delete this archived copy from archive_dir anyway?", relPath, size)
-}
-
-func formatArchiveCountSummary(shown, total int, totalBytes int64, filtered bool) string {
-	sizeStr := formatBytes(totalBytes)
-	if total == 0 {
-		return "0 archived items"
-	}
-	if filtered {
-		return fmt.Sprintf("Showing %d of %d archived items (%s total)", shown, total, sizeStr)
-	}
-	if total == 1 {
-		return fmt.Sprintf("1 archived item (%s)", sizeStr)
-	}
-	return fmt.Sprintf("%d archived items (%s)", total, sizeStr)
 }
 
 func sortArchiveRows(rows []archiveRowVM, sortBy, sortDir string) {

@@ -44,11 +44,15 @@ Current schema version: **v8**.
 ### Book Listing & Search (`internal/store/books.go`)
 
 - Search matches: `author`, `title`, `subtitle`, `series`, `narrator`,
-  `audible_asin`, `relative_path`, and `forge_id` (stripping a leading `~`).
+  `audible_asin`, `relative_path`, and `forge_id` (stripping a leading `~`),
+  either across **All fields** (`SearchField == ""` / `"all"`) or scoped to a
+  single allowlisted column via `BookFilter.SearchField` (`field` query param).
 - Sorting uses a strict SQL allowlist (`buildBookOrderBy`); never interpolate
   raw query parameters into `ORDER BY`.
-- `BookFilter` flags: `Disposition` / `Dispositions`, `Search`, `MissingASIN`,
-  `DuplicatesOnly`, `SortBy`, `SortDir`, `Limit`, `Offset`.
+- `BookFilter` flags: `Disposition` / `Dispositions`, `Search`, `SearchField`,
+  `MissingASIN`, `DuplicatesOnly`, `SortBy`, `SortDir`, `Limit`, `Offset`.
+- Web UI listings (`Incoming`, `Library`, and `Archive`) paginate at `250` rows
+  per page (`page` query param, OOB `#table-pager` + `#book-page` sync).
 
 ## HTTP, API & HTMX Surface (`internal/api/server.go`)
 
