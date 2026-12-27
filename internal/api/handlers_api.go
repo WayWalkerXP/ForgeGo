@@ -45,11 +45,12 @@ func (s *Server) handleListBooksAPI(w http.ResponseWriter, r *http.Request) {
 	filter := store.BookFilter{
 		Disposition:    disp,
 		Search:         r.URL.Query().Get("q"),
+		SearchField:    r.URL.Query().Get("field"),
 		MissingASIN:    r.URL.Query().Get("missing_asin") == "true",
 		DuplicatesOnly: r.URL.Query().Get("duplicates") == "true",
 		SortBy:         r.URL.Query().Get("sort"),
 		SortDir:        r.URL.Query().Get("dir"),
-		Limit:          parseIntQuery(r, "limit", 200),
+		Limit:          parseIntQuery(r, "limit", 250),
 		Offset:         parseIntQuery(r, "offset", 0),
 	}
 	if disp == "" {

@@ -67,6 +67,7 @@ type BookFilter struct {
 	Disposition    Disposition
 	Dispositions   []Disposition
 	Search         string
+	SearchField    string
 	MissingASIN    bool
 	DuplicatesOnly bool
 	SortBy         string

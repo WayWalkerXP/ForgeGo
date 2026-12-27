@@ -65,6 +65,7 @@
   let rememberedForgeId = null;
   let modalBusy = false;
   let lastClickedSubmitter = null;
+  let pendingPageScrollTop = false;
 
   window.forgeToggleTheme = function () {
     const next = root.getAttribute("data-theme") === "dark" ? "light" : "dark";
@@ -178,6 +179,57 @@
     });
   }
 
+  function resetBookPage() {
+    const pageInput = document.getElementById("book-page");
+    if (pageInput) {
+      pageInput.value = "1";
+    }
+  }
+
+  function syncSearchPlaceholder() {
+    const fieldSelect = document.getElementById("book-search-field");
+    const searchInput = document.getElementById("book-search");
+    if (!fieldSelect || !searchInput) return;
+    const val = fieldSelect.value || "";
+    if (!val) {
+      searchInput.placeholder = "Filter all fields… (/)";
+      return;
+    }
+    const opt = fieldSelect.options[fieldSelect.selectedIndex];
+    const label = opt ? opt.textContent.trim() : val;
+    searchInput.placeholder = "Filter by " + label + "… (/)";
+  }
+
+  window.forgeGoToPage = function (targetPage) {
+    const pageInput = document.getElementById("book-page");
+    if (!pageInput) return;
+    let p = parseInt(targetPage, 10);
+    if (!Number.isFinite(p) || p < 1) {
+      p = 1;
+    }
+    pageInput.value = String(p);
+    pendingPageScrollTop = true;
+    document.body.dispatchEvent(new CustomEvent("forgePageChanged"));
+  };
+
+  // Capture-phase listeners reset pagination to page 1 BEFORE HTMX reads form values.
+  document.addEventListener("input", function (e) {
+    if (e.target && e.target.id === "book-search") {
+      resetBookPage();
+    }
+  }, true);
+
+  document.addEventListener("change", function (e) {
+    if (!e.target) return;
+    const id = e.target.id;
+    if (id === "book-search-field") {
+      syncSearchPlaceholder();
+      resetBookPage();
+    } else if (id === "incoming-status" || id === "book-disposition" || id === "archive-status") {
+      resetBookPage();
+    }
+  }, true);
+
   window.forgeToggleSort = function (th) {
     const sortInput = document.getElementById("book-sort");
     const dirInput = document.getElementById("book-dir");
@@ -191,6 +243,8 @@
       sortInput.value = col;
       dirInput.value = "asc";
     }
+    resetBookPage();
+    pendingPageScrollTop = true;
     syncSortHeaders();
     document.body.dispatchEvent(new CustomEvent("forgeSortChanged"));
   };
@@ -198,10 +252,12 @@
   if (document.readyState === "loading") {
     document.addEventListener("DOMContentLoaded", function () {
       syncSortHeaders();
+      syncSearchPlaceholder();
       initToastAutoDismiss();
     });
   } else {
     syncSortHeaders();
+    syncSearchPlaceholder();
     initToastAutoDismiss();
   }
 
@@ -292,9 +348,15 @@
       }
       return;
     }
-    if (!rememberedForgeId) return;
-    if (target && (target.id === "incoming-table-body" || target.id === "books-table-body")) {
-      applyRowSelection(rememberedForgeId, true);
+    if (target && (target.id === "incoming-table-body" || target.id === "books-table-body" || target.id === "archive-table-body")) {
+      if (pendingPageScrollTop) {
+        pendingPageScrollTop = false;
+        const wrap = target.closest(".table-wrap");
+        if (wrap) wrap.scrollTop = 0;
+      }
+      if (rememberedForgeId && (target.id === "incoming-table-body" || target.id === "books-table-body")) {
+        applyRowSelection(rememberedForgeId, true);
+      }
     }
   });
 
@@ -435,6 +497,17 @@
         e.preventDefault();
         search.focus();
         search.select();
+      }
+      return;
+    }
+
+    // "[" / "]" navigate previous/next table page when available.
+    if (e.key === "[" || e.key === "]") {
+      const btnId = e.key === "[" ? "btn-page-prev" : "btn-page-next";
+      const btn = document.getElementById(btnId);
+      if (btn && !btn.disabled) {
+        e.preventDefault();
+        btn.click();
       }
       return;
     }

@@ -377,11 +377,45 @@ func buildBookFilterWhere(filter BookFilter) ([]string, []any, error) {
 		)`)
 	}
 
+	sf := strings.ToLower(strings.TrimSpace(filter.SearchField))
+	switch sf {
+	case "", "all", "author", "title", "subtitle", "series", "narrator", "asin", "audible_asin", "path", "relative_path", "filename", "id", "forge_id":
+	default:
+		return nil, nil, fmt.Errorf("%w: unknown search field %q", ErrInvalidInput, filter.SearchField)
+	}
+
 	if q := strings.TrimSpace(filter.Search); q != "" {
 		pattern := "%" + q + "%"
 		idPattern := "%" + strings.TrimPrefix(q, "~") + "%"
-		where = append(where, "(author LIKE ? OR title LIKE ? OR subtitle LIKE ? OR series LIKE ? OR narrator LIKE ? OR audible_asin LIKE ? OR relative_path LIKE ? OR forge_id LIKE ?)")
-		args = append(args, pattern, pattern, pattern, pattern, pattern, pattern, pattern, idPattern)
+		switch sf {
+		case "", "all":
+			where = append(where, "(author LIKE ? OR title LIKE ? OR subtitle LIKE ? OR series LIKE ? OR narrator LIKE ? OR audible_asin LIKE ? OR relative_path LIKE ? OR forge_id LIKE ?)")
+			args = append(args, pattern, pattern, pattern, pattern, pattern, pattern, pattern, idPattern)
+		case "author":
+			where = append(where, "author LIKE ?")
+			args = append(args, pattern)
+		case "title":
+			where = append(where, "title LIKE ?")
+			args = append(args, pattern)
+		case "subtitle":
+			where = append(where, "subtitle LIKE ?")
+			args = append(args, pattern)
+		case "series":
+			where = append(where, "series LIKE ?")
+			args = append(args, pattern)
+		case "narrator":
+			where = append(where, "narrator LIKE ?")
+			args = append(args, pattern)
+		case "asin", "audible_asin":
+			where = append(where, "audible_asin LIKE ?")
+			args = append(args, pattern)
+		case "path", "relative_path", "filename":
+			where = append(where, "relative_path LIKE ?")
+			args = append(args, pattern)
+		case "id", "forge_id":
+			where = append(where, "forge_id LIKE ?")
+			args = append(args, idPattern)
+		}
 	}
 
 	return where, args, nil

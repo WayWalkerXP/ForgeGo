@@ -258,6 +258,24 @@ type operationRowVM struct {
 	Reverted       bool
 }
 
+const defaultTablePageSize = 250
+
+type pagerVM struct {
+	Page        int
+	PageSize    int
+	TotalPages  int
+	StartItem   int
+	EndItem     int
+	Matched     int
+	TotalAll    int
+	Filtered    bool
+	HasPrev     bool
+	HasNext     bool
+	PrevPage    int
+	NextPage    int
+	SummaryText string
+}
+
 type pageVM struct {
 	Title            string
 	VersionShort     string
@@ -265,10 +283,12 @@ type pageVM struct {
 	ActiveTab        string
 	Counts           navCounts
 	Search           string
+	SearchField      string
 	Disposition      string
 	StatusFilter     string
 	SortBy           string
 	SortDir          string
+	Pager            pagerVM
 	Books            []bookRowVM
 	ShownCount       int
 	TotalTabCount    int
@@ -333,70 +353,96 @@ func (s *Server) loadNavCounts(ctx context.Context) navCounts {
 
 func (s *Server) handleIncomingPage(w http.ResponseWriter, r *http.Request) {
 	q := strings.TrimSpace(r.URL.Query().Get("q"))
+	field := normalizeSearchField(r.URL.Query().Get("field"))
 	statusFilter := strings.TrimSpace(r.URL.Query().Get("status"))
 	sortBy := strings.TrimSpace(r.URL.Query().Get("sort"))
 	sortDir := normalizeSortDir(r.URL.Query().Get("dir"))
+	page := parsePageParam(r)
 	counts := s.loadNavCounts(r.Context())
-	rows := s.queryIncomingRows(r.Context(), q, statusFilter, sortBy, sortDir)
+	rows, pager := s.queryIncomingRows(r.Context(), q, field, statusFilter, sortBy, sortDir, page, counts.IncomingBooks)
 	s.renderTemplate(w, "layout", pageVM{
 		Title:         "Incoming",
 		ActiveTab:     "incoming",
 		Counts:        counts,
 		Search:        q,
+		SearchField:   field,
 		StatusFilter:  statusFilter,
 		SortBy:        sortBy,
 		SortDir:       sortDir,
+		Pager:         pager,
 		Books:         rows,
 		ShownCount:    len(rows),
 		TotalTabCount: counts.IncomingBooks,
+		CountSummary:  pager.SummaryText,
 	})
 }
 
 func (s *Server) handleIncomingTableUI(w http.ResponseWriter, r *http.Request) {
 	q := strings.TrimSpace(r.URL.Query().Get("q"))
+	field := normalizeSearchField(r.URL.Query().Get("field"))
 	statusFilter := strings.TrimSpace(r.URL.Query().Get("status"))
 	sortBy := strings.TrimSpace(r.URL.Query().Get("sort"))
 	sortDir := normalizeSortDir(r.URL.Query().Get("dir"))
-	s.renderTemplate(w, "incoming_rows", s.queryIncomingRows(r.Context(), q, statusFilter, sortBy, sortDir))
+	page := parsePageParam(r)
+	counts := s.loadNavCounts(r.Context())
+	rows, pager := s.queryIncomingRows(r.Context(), q, field, statusFilter, sortBy, sortDir, page, counts.IncomingBooks)
+
+	var out bytes.Buffer
+	if err := s.templates.ExecuteTemplate(&out, "incoming_rows", rows); err != nil {
+		s.logger.Error("template render failed", "template", "incoming_rows", "err", err)
+		http.Error(w, "template error", http.StatusInternalServerError)
+		return
+	}
+	s.writeTablePagerOOB(&out, pager)
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	_, _ = w.Write(out.Bytes())
 }
 
 func (s *Server) handleLibraryPage(w http.ResponseWriter, r *http.Request) {
 	q := strings.TrimSpace(r.URL.Query().Get("q"))
+	field := normalizeSearchField(r.URL.Query().Get("field"))
 	disp := strings.TrimSpace(r.URL.Query().Get("disposition"))
 	sortBy := strings.TrimSpace(r.URL.Query().Get("sort"))
 	sortDir := normalizeSortDir(r.URL.Query().Get("dir"))
+	page := parsePageParam(r)
 	counts := s.loadNavCounts(r.Context())
-	rows, matched := s.queryLibraryRows(r.Context(), q, disp, sortBy, sortDir)
+	rows, pager := s.queryLibraryRows(r.Context(), q, field, disp, sortBy, sortDir, page, counts.LibraryBooks)
 	s.renderTemplate(w, "layout", pageVM{
 		Title:         "Library",
 		ActiveTab:     "library",
 		Counts:        counts,
 		Search:        q,
+		SearchField:   field,
 		Disposition:   disp,
 		SortBy:        sortBy,
 		SortDir:       sortDir,
+		Pager:         pager,
 		Books:         rows,
 		ShownCount:    len(rows),
 		TotalTabCount: counts.LibraryBooks,
-		CountSummary:  formatLibraryCountSummary(len(rows), matched, counts.LibraryBooks, q != "" || disp != ""),
+		CountSummary:  pager.SummaryText,
 	})
 }
 
 func (s *Server) handleBooksTableUI(w http.ResponseWriter, r *http.Request) {
 	q := strings.TrimSpace(r.URL.Query().Get("q"))
+	field := normalizeSearchField(r.URL.Query().Get("field"))
 	disp := strings.TrimSpace(r.URL.Query().Get("disposition"))
 	sortBy := strings.TrimSpace(r.URL.Query().Get("sort"))
 	sortDir := normalizeSortDir(r.URL.Query().Get("dir"))
+	page := parsePageParam(r)
 	counts := s.loadNavCounts(r.Context())
-	rows, matched := s.queryLibraryRows(r.Context(), q, disp, sortBy, sortDir)
-	summary := formatLibraryCountSummary(len(rows), matched, counts.LibraryBooks, q != "" || disp != "")
+	rows, pager := s.queryLibraryRows(r.Context(), q, field, disp, sortBy, sortDir, page, counts.LibraryBooks)
 
-	if trig, err := json.Marshal(map[string]any{
-		"forgeLibraryCount": map[string]string{"text": summary},
-	}); err == nil {
-		w.Header().Set("HX-Trigger", string(trig))
+	var out bytes.Buffer
+	if err := s.templates.ExecuteTemplate(&out, "books_rows", rows); err != nil {
+		s.logger.Error("template render failed", "template", "books_rows", "err", err)
+		http.Error(w, "template error", http.StatusInternalServerError)
+		return
 	}
-	s.renderTemplate(w, "books_rows", rows)
+	s.writeTablePagerOOB(&out, pager)
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	_, _ = w.Write(out.Bytes())
 }
 
 func (s *Server) handlePlayerUI(w http.ResponseWriter, r *http.Request) {
@@ -1620,56 +1666,184 @@ func (s *Server) handleLibrarySyncActionUI(w http.ResponseWriter, r *http.Reques
 
 // --- ViewModel builders ---
 
-func (s *Server) queryIncomingRows(ctx context.Context, search, statusFilter, sortBy, sortDir string) []bookRowVM {
-	books, err := s.store.ListBooks(ctx, store.BookFilter{
+func normalizeSearchField(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "author":
+		return "author"
+	case "title":
+		return "title"
+	case "subtitle":
+		return "subtitle"
+	case "series":
+		return "series"
+	case "narrator":
+		return "narrator"
+	case "asin", "audible_asin":
+		return "asin"
+	case "path", "relative_path", "filename":
+		return "path"
+	case "id", "forge_id":
+		return "id"
+	default:
+		return ""
+	}
+}
+
+func parsePageParam(r *http.Request) int {
+	raw := strings.TrimSpace(r.URL.Query().Get("page"))
+	if raw == "" {
+		return 1
+	}
+	p, err := strconv.Atoi(raw)
+	if err != nil || p < 1 {
+		return 1
+	}
+	return p
+}
+
+func buildPagerVM(requestedPage, pageSize, matched, totalAll int, filtered bool, unitSingular, unitPlural, extraNote string) (pagerVM, int) {
+	if pageSize <= 0 {
+		pageSize = defaultTablePageSize
+	}
+	totalPages := max(1, (matched+pageSize-1)/pageSize)
+	page := min(max(1, requestedPage), totalPages)
+	offset := (page - 1) * pageSize
+
+	var startItem, endItem int
+	if matched > 0 {
+		startItem = offset + 1
+		endItem = min(matched, offset+pageSize)
+	}
+
+	note := ""
+	if strings.TrimSpace(extraNote) != "" {
+		note = " (" + strings.TrimSpace(extraNote) + ")"
+	}
+
+	var summary string
+	switch {
+	case totalAll == 0:
+		summary = fmt.Sprintf("0 %s", unitPlural)
+	case matched == 0:
+		summary = fmt.Sprintf("0 of %d %s match%s", totalAll, unitPlural, note)
+	case totalPages > 1:
+		if filtered {
+			summary = fmt.Sprintf("Showing %d-%d of %d matches (%d total)%s", startItem, endItem, matched, totalAll, note)
+		} else {
+			summary = fmt.Sprintf("Showing %d-%d of %d %s%s", startItem, endItem, totalAll, unitPlural, note)
+		}
+	default:
+		if filtered {
+			summary = fmt.Sprintf("Showing %d of %d %s%s", matched, totalAll, unitPlural, note)
+		} else if totalAll == 1 {
+			summary = fmt.Sprintf("1 %s%s", unitSingular, note)
+		} else {
+			summary = fmt.Sprintf("%d %s%s", totalAll, unitPlural, note)
+		}
+	}
+
+	return pagerVM{
+		Page:        page,
+		PageSize:    pageSize,
+		TotalPages:  totalPages,
+		StartItem:   startItem,
+		EndItem:     endItem,
+		Matched:     matched,
+		TotalAll:    totalAll,
+		Filtered:    filtered,
+		HasPrev:     page > 1,
+		HasNext:     page < totalPages,
+		PrevPage:    max(1, page-1),
+		NextPage:    min(totalPages, page+1),
+		SummaryText: summary,
+	}, offset
+}
+
+func (s *Server) writeTablePagerOOB(out *bytes.Buffer, pager pagerVM) {
+	out.WriteString(`<div id="table-pager" class="pager-group" hx-swap-oob="innerHTML">`)
+	_ = s.templates.ExecuteTemplate(out, "table_pager", pager)
+	out.WriteString(`</div>`)
+	fmt.Fprintf(out, `<input id="book-page" type="hidden" name="page" value="%d" hx-swap-oob="outerHTML">`, pager.Page)
+}
+
+func (s *Server) queryIncomingRows(ctx context.Context, search, searchField, statusFilter, sortBy, sortDir string, requestedPage, totalAll int) ([]bookRowVM, pagerVM) {
+	filter := store.BookFilter{
 		Dispositions: []store.Disposition{
 			store.DispositionIncoming,
 			store.DispositionPendingReview,
 			store.DispositionQuarantined,
 		},
-		Search:  search,
-		SortBy:  sortBy,
-		SortDir: sortDir,
-		Limit:   500,
-	})
-	if err != nil {
-		return nil
+		Search:      search,
+		SearchField: searchField,
+		SortBy:      sortBy,
+		SortDir:     sortDir,
 	}
+	filtered := strings.TrimSpace(search) != "" || strings.TrimSpace(statusFilter) != ""
 	pendingMap, _ := s.store.PendingProposalBookIDs(ctx)
 	threshold := s.effectiveConfig(ctx).AI.AutoApplyThreshold
 
-	rows := make([]bookRowVM, 0, len(books))
+	// Fast SQL pagination path when no Go-computed status filter or status sort is active.
+	if statusFilter == "" && !strings.EqualFold(sortBy, "status") {
+		matchedCount, _ := s.store.CountBooks(ctx, filter)
+		pager, offset := buildPagerVM(requestedPage, defaultTablePageSize, matchedCount, totalAll, filtered, "book", "books", "")
+		filter.Limit = defaultTablePageSize
+		filter.Offset = offset
+
+		books, err := s.store.ListBooks(ctx, filter)
+		if err != nil {
+			return nil, pager
+		}
+		rows := make([]bookRowVM, 0, len(books))
+		for _, b := range books {
+			_, hasPending := pendingMap[b.ForgeID]
+			inStatus := pipeline.IncomingStatus(b, threshold, hasPending)
+			rows = append(rows, buildBookRowVM(b, inStatus, hasPending, false))
+		}
+		return rows, pager
+	}
+
+	// Go-computed status filter or status sort path: filter/sort all matches, then slice exact page.
+	books, err := s.store.ListBooks(ctx, filter)
+	if err != nil {
+		pager, _ := buildPagerVM(requestedPage, defaultTablePageSize, 0, totalAll, filtered, "book", "books", "")
+		return nil, pager
+	}
+
+	allRows := make([]bookRowVM, 0, len(books))
 	for _, b := range books {
 		_, hasPending := pendingMap[b.ForgeID]
 		inStatus := pipeline.IncomingStatus(b, threshold, hasPending)
 		if statusFilter != "" && inStatus != statusFilter {
 			continue
 		}
-		rows = append(rows, buildBookRowVM(b, inStatus, hasPending, false))
+		allRows = append(allRows, buildBookRowVM(b, inStatus, hasPending, false))
 	}
 
-	// Incoming status is computed from readiness/warnings/proposals, so sort it in Go when requested.
 	if strings.EqualFold(sortBy, "status") {
 		desc := strings.EqualFold(sortDir, "desc")
-		sort.SliceStable(rows, func(i, j int) bool {
-			if rows[i].StatusLabel == rows[j].StatusLabel {
-				return strings.ToLower(rows[i].Title) < strings.ToLower(rows[j].Title)
+		sort.SliceStable(allRows, func(i, j int) bool {
+			if allRows[i].StatusLabel == allRows[j].StatusLabel {
+				return strings.ToLower(allRows[i].Title) < strings.ToLower(allRows[j].Title)
 			}
 			if desc {
-				return rows[i].StatusLabel > rows[j].StatusLabel
+				return allRows[i].StatusLabel > allRows[j].StatusLabel
 			}
-			return rows[i].StatusLabel < rows[j].StatusLabel
+			return allRows[i].StatusLabel < allRows[j].StatusLabel
 		})
 	}
-	return rows
+
+	pager, offset := buildPagerVM(requestedPage, defaultTablePageSize, len(allRows), totalAll, filtered, "book", "books", "")
+	start := min(offset, len(allRows))
+	end := min(offset+defaultTablePageSize, len(allRows))
+	return allRows[start:end], pager
 }
 
-func (s *Server) queryLibraryRows(ctx context.Context, search, disp, sortBy, sortDir string) ([]bookRowVM, int) {
+func (s *Server) queryLibraryRows(ctx context.Context, search, searchField, disp, sortBy, sortDir string, requestedPage, totalAll int) ([]bookRowVM, pagerVM) {
 	filter := store.BookFilter{
-		Search:  search,
-		SortBy:  sortBy,
-		SortDir: sortDir,
-		Limit:   250,
+		Search:      search,
+		SearchField: searchField,
+		SortBy:      sortBy,
+		SortDir:     sortDir,
 	}
 	switch disp {
 	case "missing_asin":
@@ -1688,10 +1862,16 @@ func (s *Server) queryLibraryRows(ctx context.Context, search, disp, sortBy, sor
 	default:
 		filter.Disposition = store.Disposition(disp)
 	}
+
 	matchedCount, _ := s.store.CountBooks(ctx, filter)
+	filtered := strings.TrimSpace(search) != "" || strings.TrimSpace(disp) != ""
+	pager, offset := buildPagerVM(requestedPage, defaultTablePageSize, matchedCount, totalAll, filtered, "book", "books", "")
+
+	filter.Limit = defaultTablePageSize
+	filter.Offset = offset
 	books, err := s.store.ListBooks(ctx, filter)
 	if err != nil {
-		return nil, 0
+		return nil, pager
 	}
 	pendingMap, _ := s.store.PendingProposalBookIDs(ctx)
 
@@ -1700,7 +1880,7 @@ func (s *Server) queryLibraryRows(ctx context.Context, search, disp, sortBy, sor
 		_, hasPending := pendingMap[b.ForgeID]
 		rows = append(rows, buildBookRowVM(b, string(b.Disposition), hasPending, true))
 	}
-	return rows, matchedCount
+	return rows, pager
 }
 
 func normalizeSortDir(raw string) string {
@@ -1708,22 +1888,6 @@ func normalizeSortDir(raw string) string {
 		return "desc"
 	}
 	return "asc"
-}
-
-func formatLibraryCountSummary(shown, matched, total int, filtered bool) string {
-	if total == 0 {
-		return ""
-	}
-	if filtered {
-		if matched > shown {
-			return fmt.Sprintf("Showing %d of %d matches (%d total) - narrow search", shown, matched, total)
-		}
-		return fmt.Sprintf("Showing %d of %d books", matched, total)
-	}
-	if total > shown {
-		return fmt.Sprintf("Showing %d of %d - search to narrow", shown, total)
-	}
-	return fmt.Sprintf("Showing %d of %d books", shown, total)
 }
 
 func buildBookRowVM(b store.Book, status string, hasPending bool, isLibrary bool) bookRowVM {

@@ -84,8 +84,9 @@ The Web UI is served at `http://<host>:<port>/` with a **Gruvbox Dark** default 
      - **Replace Library Copy (Upgrade):** Moves the retired Library `.m4b` safely to `archive_dir` (manageable in the Archive tab) and queues the Incoming copy for clean shelving at the canonical path. Includes checkboxes to **Copy curated metadata & cover from Library copy** and **Keep source bitrate & channels** (`preserve_bitrate`, skipping the default `64k` downcode).
      - **Keep Both (Separate Folder):** Appends a folder disambiguator suffix (e.g. `(Ray Porter)`, `(GraphicAudio)`, `[ASIN]`) to the leaf ABS book directory (with one-click chips or inline **Edit Metadata…**) and validates that the resulting folder is unoccupied so each book keeps strictly one `.m4b` and `.forge_id` per folder.
      - **Keep Library (Move Incoming to Duplicates):** Sets the incoming copy aside in `duplicates_dir`.
-   - Instant filter/search via HTMX without page reloads.
-   - Shortcuts: `/` focuses search; `j` / `k` moves row selection.
+   - Instant field-scoped filter/search via HTMX without page reloads: choose **All fields** (default) or target a single column (`Author`, `Title`, `Subtitle`, `Series`, `Narrator`, `ASIN`, `Path / File`, `FORGE_ID`) via the search dropdown on Incoming and Library.
+   - **Pagination (`250` per page):** Incoming, Library, and Archive paginate at `250` rows per page with First/Prev/Next/Last buttons and a direct page jump box in the toolbar while preserving your current page across modal edits and SSE refreshes.
+   - Shortcuts: `/` focuses search; `[` / `]` previous/next page; `j` / `k` moves row selection.
 2. **Review Inbox (`/review`):**
    - Split-pane view: unacknowledged pending and auto-applied proposals on the left with confidence color coding (green `>= 90%`, yellow `70–89%`, red `< 70%`), per-item **`✕`** dismiss buttons, and a **`Clear Resolved`** toolbar button to clear all resolved (`auto_applied`, `approved`, `rejected`, `reverted`) items in one click without deleting audit history.
    - Right pane shows reasoning, prompt version, side-by-side **Current vs. Editable Proposed** field diffs, and action buttons (including **Acknowledge & Clear** for resolved items).

@@ -23,9 +23,9 @@
           class="toolbar-group"
           hx-get="/ui/archive/table"
           hx-target="#archive-table-body"
-          hx-trigger="input changed delay:200ms from:#book-search, change from:#archive-status, forgeSortChanged from:body"
+          hx-trigger="input changed delay:200ms from:#book-search, change from:#archive-status, forgeSortChanged from:body, forgePageChanged from:body"
           onsubmit="return false;">
-      <input id="book-search" type="text" name="q" value="{{.Search}}" placeholder="Filter archived path, author, title, ASIN, FORGE_ID… (/)" style="width: 340px;">
+      <input id="book-search" type="text" name="q" value="{{.Search}}" placeholder="Filter archived path, author, title, ASIN, FORGE_ID… (/)" style="width: 280px;">
       <select id="archive-status" name="status">
         <option value="">All archived</option>
         <option value="reviewed" {{if eq .StatusFilter "reviewed"}}selected{{end}}>reviewed</option>
@@ -34,17 +34,18 @@
       </select>
       <input id="book-sort" type="hidden" name="sort" value="{{.SortBy}}">
       <input id="book-dir" type="hidden" name="dir" value="{{.SortDir}}">
+      <input id="book-page" type="hidden" name="page" value="{{.Pager.Page}}">
     </form>
     <div id="archive-reviewed-actions" class="toolbar-group">
       {{template "archive_reviewed_button" .ArchiveReviewed}}
     </div>
   </div>
   <div class="toolbar-group">
-    <span id="archive-count-summary" class="muted">{{.CountSummary}}</span>
+    <div id="table-pager" class="pager-group">{{template "table_pager" .Pager}}</div>
     {{if .ArchiveDirPath}}
       <span class="muted" title="Configured paths.archive_dir">· <code>{{.ArchiveDirPath}}</code></span>
     {{end}}
-    <span class="muted"><span class="kbd">/</span> search · <span class="kbd">j</span>/<span class="kbd">k</span> select</span>
+    <span class="muted"><span class="kbd">/</span> search · <span class="kbd">[</span>/<span class="kbd">]</span> page · <span class="kbd">j</span>/<span class="kbd">k</span> select</span>
   </div>
 </div>
 
@@ -55,7 +56,7 @@
 {{else}}
 <div class="table-wrap"
      hx-get="/ui/archive/table"
-     hx-include="#book-search,#archive-status,#book-sort,#book-dir"
+     hx-include="#book-search,#archive-status,#book-sort,#book-dir,#book-page"
      hx-trigger="sse:book.updated, sse:operation.recorded, sse:operation.reverted, forgeArchiveUpdated from:body"
      hx-target="#archive-table-body">
   <table class="dense">

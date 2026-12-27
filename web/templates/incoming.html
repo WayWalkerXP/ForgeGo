@@ -4,9 +4,10 @@
         class="toolbar-group"
         hx-get="/ui/incoming/table"
         hx-target="#incoming-table-body"
-        hx-trigger="input changed delay:200ms from:#book-search, change from:#incoming-status, forgeSortChanged from:body"
+        hx-trigger="input changed delay:200ms from:#book-search, change from:#book-search-field, change from:#incoming-status, forgeSortChanged from:body, forgePageChanged from:body"
         onsubmit="return false;">
-    <input id="book-search" type="text" name="q" value="{{.Search}}" placeholder="Filter incoming author, title, series, ASIN, filename… (/)" style="width: 340px;">
+    {{template "book_search_field_select" .SearchField}}
+    <input id="book-search" type="text" name="q" value="{{.Search}}" placeholder="Filter all fields… (/)" style="width: 280px;">
     <select id="incoming-status" name="status">
       <option value="">All incoming</option>
       <option value="ready" {{if eq .StatusFilter "ready"}}selected{{end}}>ready</option>
@@ -19,17 +20,17 @@
     </select>
     <input id="book-sort" type="hidden" name="sort" value="{{.SortBy}}">
     <input id="book-dir" type="hidden" name="dir" value="{{.SortDir}}">
+    <input id="book-page" type="hidden" name="page" value="{{.Pager.Page}}">
   </form>
   <div class="toolbar-group muted">
-    <span>Only <strong>ready</strong> books with Author &amp; Title are processed by <strong>Run Ready</strong>.</span>
-    <span><span class="kbd">/</span> search</span>
-    <span><span class="kbd">j</span>/<span class="kbd">k</span> select</span>
+    <div id="table-pager" class="pager-group">{{template "table_pager" .Pager}}</div>
+    <span><span class="kbd">/</span> search · <span class="kbd">[</span>/<span class="kbd">]</span> page · <span class="kbd">j</span>/<span class="kbd">k</span> select</span>
   </div>
 </div>
 
 <div class="table-wrap"
      hx-get="/ui/incoming/table"
-     hx-include="#book-search,#incoming-status,#book-sort,#book-dir"
+     hx-include="#book-search-field,#book-search,#incoming-status,#book-sort,#book-dir,#book-page"
      hx-trigger="sse:book.updated, sse:proposal.created, sse:proposal.resolved, sse:operation.reverted, forgeBookSaved from:body, forgeBookDeleted from:body"
      hx-target="#incoming-table-body">
   <table class="dense">
