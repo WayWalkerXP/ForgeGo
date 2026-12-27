@@ -519,3 +519,405 @@ func scanDuplicateMemberRow(s rowScanner, gid *int64, delta *float64, score *int
 	b.UpdatedAt, _ = parseTime(updatedRaw)
 	return b, nil
 }
+
+// GetDuplicateGroup loads a single duplicate group and its live shelved member books.
+func (s *Store) GetDuplicateGroup(ctx context.Context, groupID int64) (DuplicateGroup, error) {
+	if groupID <= 0 {
+		return DuplicateGroup{}, fmt.Errorf("%w: invalid group_id %d", ErrInvalidInput, groupID)
+	}
+	var (
+		g          DuplicateGroup
+		tierRaw    string
+		statusRaw  string
+		createdRaw string
+		updatedRaw string
+	)
+	err := s.readDB.QueryRowContext(ctx, `
+		SELECT
+			id, match_tier, match_reason, confidence,
+			COALESCE(recommended_book_id, ''), recommend_reason, status,
+			created_at, updated_at
+		FROM duplicate_groups
+		WHERE id = ?`, groupID).Scan(
+		&g.ID,
+		&tierRaw,
+		&g.MatchReason,
+		&g.Confidence,
+		&g.RecommendedBookID,
+		&g.RecommendReason,
+		&statusRaw,
+		&createdRaw,
+		&updatedRaw,
+	)
+	if err != nil {
+		if err == sql.ErrNoRows {
+			return DuplicateGroup{}, fmt.Errorf("duplicate group %d: %w", groupID, ErrNotFound)
+		}
+		return DuplicateGroup{}, fmt.Errorf("getting duplicate group %d: %w", groupID, err)
+	}
+	g.MatchTier = DuplicateMatchTier(tierRaw)
+	g.Status = DuplicateGroupStatus(statusRaw)
+	g.CreatedAt, _ = parseTime(createdRaw)
+	g.UpdatedAt, _ = parseTime(updatedRaw)
+
+	memberQuery := `
+SELECT
+	m.group_id, m.duration_delta_pct, m.keep_score,
+	` + qualifyBookColumns("b") + `
+FROM duplicate_group_members m
+JOIN books b ON b.forge_id = m.book_id
+WHERE m.group_id = ?
+  AND b.disposition = 'shelved'
+ORDER BY m.keep_score DESC, b.forge_id ASC`
+
+	mRows, err := s.readDB.QueryContext(ctx, memberQuery, groupID)
+	if err != nil {
+		return DuplicateGroup{}, fmt.Errorf("loading members for duplicate group %d: %w", groupID, err)
+	}
+	defer mRows.Close()
+
+	for mRows.Next() {
+		var (
+			gid   int64
+			delta float64
+			score int
+		)
+		b, scanErr := scanDuplicateMemberRow(mRows, &gid, &delta, &score)
+		if scanErr != nil {
+			return DuplicateGroup{}, fmt.Errorf("scanning member for duplicate group %d: %w", groupID, scanErr)
+		}
+		g.Members = append(g.Members, DuplicateGroupMember{
+			GroupID:          gid,
+			Book:             b,
+			DurationDeltaPct: delta,
+			KeepScore:        score,
+			IsRecommended:    b.ForgeID == g.RecommendedBookID,
+		})
+	}
+	if err := mRows.Err(); err != nil {
+		return DuplicateGroup{}, fmt.Errorf("iterating members for duplicate group %d: %w", groupID, err)
+	}
+
+	// Place recommended member first when present.
+	for i := range g.Members {
+		if g.Members[i].IsRecommended && i > 0 {
+			rec := g.Members[i]
+			copy(g.Members[1:i+1], g.Members[0:i])
+			g.Members[0] = rec
+			break
+		}
+	}
+	return g, nil
+}
+
+// FindOpenDuplicateGroupIDsForBook returns open duplicate group IDs containing bookID.
+func (s *Store) FindOpenDuplicateGroupIDsForBook(ctx context.Context, bookID string) ([]int64, error) {
+	bookID = strings.TrimSpace(bookID)
+	if bookID == "" {
+		return nil, nil
+	}
+	rows, err := s.readDB.QueryContext(ctx, `
+		SELECT DISTINCT g.id
+		FROM duplicate_groups g
+		JOIN duplicate_group_members m ON m.group_id = g.id
+		WHERE g.status = 'open' AND m.book_id = ?
+		ORDER BY g.id ASC`, bookID)
+	if err != nil {
+		return nil, fmt.Errorf("finding open duplicate groups for %q: %w", bookID, err)
+	}
+	defer rows.Close()
+
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
+// SetDuplicateGroupRecommendedBook updates a group's recommended winner and member duration deltas.
+func (s *Store) SetDuplicateGroupRecommendedBook(ctx context.Context, groupID int64, recommendedBookID, recommendReason string, memberDeltas map[string]float64) error {
+	now := formatTime(time.Now().UTC())
+	tx, err := s.writeDB.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin set recommended book tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE duplicate_groups
+		SET recommended_book_id = ?, recommend_reason = ?, updated_at = ?
+		WHERE id = ?`,
+		strings.TrimSpace(recommendedBookID),
+		strings.TrimSpace(recommendReason),
+		now,
+		groupID,
+	); err != nil {
+		return fmt.Errorf("updating recommended book for group %d: %w", groupID, mapWriteError(err))
+	}
+
+	for bookID, delta := range memberDeltas {
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE duplicate_group_members
+			SET duration_delta_pct = ?
+			WHERE group_id = ? AND book_id = ?`,
+			delta, groupID, bookID,
+		); err != nil {
+			return fmt.Errorf("updating member delta for group %d book %q: %w", groupID, bookID, mapWriteError(err))
+		}
+	}
+
+	return tx.Commit()
+}
+
+// UpdateDuplicateGroupAfterDisposition atomically updates or dissolves a duplicate group
+// after one or more members are disposed or ignored.
+func (s *Store) UpdateDuplicateGroupAfterDisposition(
+	ctx context.Context,
+	groupID int64,
+	status DuplicateGroupStatus,
+	recommendedBookID string,
+	recommendReason string,
+	keepMembers []DuplicateGroupMemberInput,
+) error {
+	if !status.Valid() {
+		return fmt.Errorf("%w: invalid status %q", ErrInvalidInput, status)
+	}
+	now := formatTime(time.Now().UTC())
+
+	tx, err := s.writeDB.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin update duplicate group tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if len(keepMembers) < 2 {
+		// Dissolve group: mark terminal status and clear membership rows.
+		// Update status first so if the singleton trigger deletes the group row or keeps it,
+		// either way zero open groups remain.
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE duplicate_groups
+			SET status = ?, updated_at = ?
+			WHERE id = ?`,
+			string(status), now, groupID,
+		); err != nil {
+			return fmt.Errorf("updating terminal status for group %d: %w", groupID, mapWriteError(err))
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM duplicate_group_members WHERE group_id = ?`, groupID); err != nil {
+			return fmt.Errorf("clearing members for group %d: %w", groupID, mapWriteError(err))
+		}
+		return tx.Commit()
+	}
+
+	// Keep >= 2 members: rebuild membership cleanly using INSERT OR REPLACE and delete removed ones
+	// without ever dropping below 2 rows mid-update (so trg_prune_singleton_duplicate_groups never fires!).
+	keepSet := make(map[string]struct{}, len(keepMembers))
+	for _, m := range keepMembers {
+		keepSet[m.BookID] = struct{}{}
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO duplicate_group_members (group_id, book_id, duration_delta_pct, keep_score)
+			VALUES (?, ?, ?, ?)
+			ON CONFLICT(group_id, book_id) DO UPDATE SET
+				duration_delta_pct = excluded.duration_delta_pct,
+				keep_score = excluded.keep_score`,
+			groupID, m.BookID, m.DurationDeltaPct, m.KeepScore,
+		); err != nil {
+			return fmt.Errorf("upserting remaining member (%d, %q): %w", groupID, m.BookID, mapWriteError(err))
+		}
+	}
+
+	placeholders := make([]string, 0, len(keepMembers))
+	delArgs := make([]any, 0, len(keepMembers)+1)
+	delArgs = append(delArgs, groupID)
+	for id := range keepSet {
+		placeholders = append(placeholders, "?")
+		delArgs = append(delArgs, id)
+	}
+	if _, err := tx.ExecContext(
+		ctx,
+		`DELETE FROM duplicate_group_members WHERE group_id = ? AND book_id NOT IN (`+strings.Join(placeholders, ",")+`)`,
+		delArgs...,
+	); err != nil {
+		return fmt.Errorf("pruning removed members for group %d: %w", groupID, mapWriteError(err))
+	}
+
+	var recPtr any
+	if strings.TrimSpace(recommendedBookID) != "" {
+		recPtr = strings.TrimSpace(recommendedBookID)
+	}
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE duplicate_groups
+		SET status = ?, recommended_book_id = ?, recommend_reason = ?, updated_at = ?
+		WHERE id = ?`,
+		string(status), recPtr, strings.TrimSpace(recommendReason), now, groupID,
+	); err != nil {
+		return fmt.Errorf("updating duplicate group %d metadata: %w", groupID, mapWriteError(err))
+	}
+
+	return tx.Commit()
+}
+
+// RemoveIgnoredDuplicatePair removes a canonical pair from duplicate_ignored_pairs
+// and clears any legacy duplicate_ignored_of link between the two books.
+func (s *Store) RemoveIgnoredDuplicatePair(ctx context.Context, idA, idB string) error {
+	a, b, err := CanonicalBookPair(idA, idB)
+	if err != nil {
+		return err
+	}
+	tx, err := s.writeDB.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin unignore pair tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if _, err := tx.ExecContext(
+		ctx,
+		`DELETE FROM duplicate_ignored_pairs WHERE book_id_a = ? AND book_id_b = ?`,
+		a, b,
+	); err != nil {
+		return fmt.Errorf("removing ignored duplicate pair (%q, %q): %w", a, b, mapWriteError(err))
+	}
+	if _, err := tx.ExecContext(
+		ctx,
+		`UPDATE books SET duplicate_ignored_of = ''
+		WHERE (forge_id = ? AND duplicate_ignored_of = ?)
+		   OR (forge_id = ? AND duplicate_ignored_of = ?)`,
+		a, b, b, a,
+	); err != nil {
+		return fmt.Errorf("clearing duplicate_ignored_of for (%q, %q): %w", a, b, mapWriteError(err))
+	}
+	return tx.Commit()
+}
+
+// CountIgnoredDuplicatePairs counts ignored pairs where both books are active shelved library books.
+func (s *Store) CountIgnoredDuplicatePairs(ctx context.Context) (int, error) {
+	const q = `
+SELECT COUNT(*)
+FROM duplicate_ignored_pairs p
+JOIN books ba ON ba.forge_id = p.book_id_a
+JOIN books bb ON bb.forge_id = p.book_id_b
+WHERE ba.disposition = 'shelved' AND bb.disposition = 'shelved'`
+	var n int
+	if err := s.readDB.QueryRowContext(ctx, q).Scan(&n); err != nil {
+		return 0, fmt.Errorf("counting ignored duplicate pairs: %w", err)
+	}
+	return n, nil
+}
+
+// ListIgnoredDuplicatePairDetails returns ignored pairs alongside full Book details for both books.
+func (s *Store) ListIgnoredDuplicatePairDetails(ctx context.Context, search string, limit, offset int) ([]IgnoredDuplicatePairDetail, int, error) {
+	where := []string{`ba.disposition = 'shelved'`, `bb.disposition = 'shelved'`}
+	var args []any
+
+	if q := strings.TrimSpace(search); q != "" {
+		pattern := "%" + q + "%"
+		idPattern := "%" + strings.TrimPrefix(q, "~") + "%"
+		where = append(where, `(
+			ba.author LIKE ? OR ba.title LIKE ? OR ba.series LIKE ? OR ba.narrator LIKE ? OR ba.audible_asin LIKE ? OR ba.relative_path LIKE ? OR ba.forge_id LIKE ?
+			OR bb.author LIKE ? OR bb.title LIKE ? OR bb.series LIKE ? OR bb.narrator LIKE ? OR bb.audible_asin LIKE ? OR bb.relative_path LIKE ? OR bb.forge_id LIKE ?
+		)`)
+		args = append(args,
+			pattern, pattern, pattern, pattern, pattern, pattern, idPattern,
+			pattern, pattern, pattern, pattern, pattern, pattern, idPattern,
+		)
+	}
+
+	whereSQL := strings.Join(where, " AND ")
+	countSQL := `
+SELECT COUNT(*)
+FROM duplicate_ignored_pairs p
+JOIN books ba ON ba.forge_id = p.book_id_a
+JOIN books bb ON bb.forge_id = p.book_id_b
+WHERE ` + whereSQL
+
+	var total int
+	if err := s.readDB.QueryRowContext(ctx, countSQL, args...).Scan(&total); err != nil {
+		return nil, 0, fmt.Errorf("counting filtered ignored duplicate pairs: %w", err)
+	}
+	if total == 0 {
+		return nil, 0, nil
+	}
+
+	query := `
+SELECT p.book_id_a, p.book_id_b, p.created_at
+FROM duplicate_ignored_pairs p
+JOIN books ba ON ba.forge_id = p.book_id_a
+JOIN books bb ON bb.forge_id = p.book_id_b
+WHERE ` + whereSQL + `
+ORDER BY p.created_at DESC, p.book_id_a ASC, p.book_id_b ASC`
+
+	qArgs := append([]any(nil), args...)
+	if limit > 0 {
+		query += ` LIMIT ?`
+		qArgs = append(qArgs, limit)
+		if offset > 0 {
+			query += ` OFFSET ?`
+			qArgs = append(qArgs, offset)
+		}
+	}
+
+	rows, err := s.readDB.QueryContext(ctx, query, qArgs...)
+	if err != nil {
+		return nil, 0, fmt.Errorf("listing ignored duplicate pairs: %w", err)
+	}
+	defer rows.Close()
+
+	type rawPair struct {
+		idA, idB string
+		created  time.Time
+	}
+	var pairs []rawPair
+	bookIDSet := make(map[string]struct{})
+	for rows.Next() {
+		var (
+			idA, idB   string
+			createdRaw string
+		)
+		if err := rows.Scan(&idA, &idB, &createdRaw); err != nil {
+			return nil, 0, fmt.Errorf("scanning ignored pair: %w", err)
+		}
+		ts, _ := parseTime(createdRaw)
+		pairs = append(pairs, rawPair{idA: idA, idB: idB, created: ts})
+		bookIDSet[idA] = struct{}{}
+		bookIDSet[idB] = struct{}{}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, err
+	}
+	if len(pairs) == 0 {
+		return nil, total, nil
+	}
+
+	ids := make([]string, 0, len(bookIDSet))
+	for id := range bookIDSet {
+		ids = append(ids, id)
+	}
+	books, err := s.ListBooks(ctx, BookFilter{ForgeIDs: ids, Limit: 0})
+	if err != nil {
+		return nil, 0, fmt.Errorf("loading books for ignored pairs: %w", err)
+	}
+	byID := make(map[string]Book, len(books))
+	for _, b := range books {
+		byID[b.ForgeID] = b
+	}
+
+	out := make([]IgnoredDuplicatePairDetail, 0, len(pairs))
+	for _, pr := range pairs {
+		ba, okA := byID[pr.idA]
+		bb, okB := byID[pr.idB]
+		if !okA || !okB {
+			continue
+		}
+		out = append(out, IgnoredDuplicatePairDetail{
+			BookIDA:   pr.idA,
+			BookIDB:   pr.idB,
+			BookA:     ba,
+			BookB:     bb,
+			CreatedAt: pr.created,
+		})
+	}
+	return out, total, nil
+}

@@ -3,10 +3,15 @@ package api
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"html/template"
+	"io"
 	"math"
 	"net/http"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -48,6 +53,7 @@ type dupMemberCardVM struct {
 
 type dupGroupCardVM struct {
 	ID              int64
+	WinnerID        string
 	TierLabel       string
 	TierClass       string
 	MatchReason     string
@@ -60,6 +66,14 @@ type dupGroupCardVM struct {
 	Members         []dupMemberCardVM
 }
 
+type dupIgnoredPairVM struct {
+	BookIDA    string
+	BookIDB    string
+	BookA      dupMemberCardVM
+	BookB      dupMemberCardVM
+	IgnoredAt  string
+}
+
 type dupScanStatusVM struct {
 	HasScanned    bool
 	ScanRunning   bool
@@ -67,13 +81,25 @@ type dupScanStatusVM struct {
 	TotalGroups   int
 }
 
+type dupTransplantModalVM struct {
+	GroupID          int64
+	ActiveTier       string
+	Search           string
+	Winner           dupMemberCardVM
+	Loser            dupMemberCardVM
+	DefaultPullCover bool
+	Rows             []archiveCompareRowVM
+}
+
 type libraryDuplicatesVM struct {
-	ActiveTier string // "all" | "exact" | "fuzzy"
-	Search     string
-	Counts     store.DuplicateCounts
-	Chips      []dupTierChipVM
-	ScanStatus dupScanStatusVM
-	Groups     []dupGroupCardVM
+	ActiveTier   string // "all" | "exact" | "fuzzy" | "ignored"
+	Search       string
+	Counts       store.DuplicateCounts
+	IgnoredCount int
+	Chips        []dupTierChipVM
+	ScanStatus   dupScanStatusVM
+	Groups       []dupGroupCardVM
+	IgnoredPairs []dupIgnoredPairVM
 }
 
 func normalizeDuplicateTierFilter(raw string) string {
@@ -82,12 +108,14 @@ func normalizeDuplicateTierFilter(raw string) string {
 		return "exact"
 	case "fuzzy":
 		return "fuzzy"
+	case "ignored":
+		return "ignored"
 	default:
 		return "all"
 	}
 }
 
-func buildDuplicateTierChips(counts store.DuplicateCounts, activeTier string) []dupTierChipVM {
+func buildDuplicateTierChips(counts store.DuplicateCounts, ignoredCount int, activeTier string) []dupTierChipVM {
 	return []dupTierChipVM{
 		{
 			Key:     "all",
@@ -109,6 +137,13 @@ func buildDuplicateTierChips(counts store.DuplicateCounts, activeTier string) []
 			Count:   counts.FuzzyOpen,
 			Tooltip: "Tier 2 normalized/fuzzy title + author matches weighted by runtime delta",
 			Active:  activeTier == "fuzzy",
+		},
+		{
+			Key:     "ignored",
+			Label:   "Ignored",
+			Count:   ignoredCount,
+			Tooltip: "Pairs explicitly marked Not Duplicates (excluded from future duplicate scans)",
+			Active:  activeTier == "ignored",
 		},
 	}
 }
@@ -164,80 +199,79 @@ func formatFormatCodecFromBook(b store.Book) string {
 	return label
 }
 
+func buildSingleDupMemberCardVM(b store.Book) dupMemberCardVM {
+	seriesDisp := strings.TrimSpace(b.Series)
+	if seriesDisp != "" && strings.TrimSpace(b.SeriesIndex) != "" {
+		seriesDisp = fmt.Sprintf("%s #%s", seriesDisp, strings.TrimSpace(b.SeriesIndex))
+	}
+	chDisp := "—"
+	if b.ChapterCount != nil {
+		chDisp = fmt.Sprintf("%d ch", *b.ChapterCount)
+	}
+	return dupMemberCardVM{
+		ForgeID:         b.ForgeID,
+		ShortID:         shortID(b.ForgeID),
+		Title:           bookDisplayName(b),
+		Author:          strings.TrimSpace(b.Author),
+		Narrator:        strings.TrimSpace(b.Narrator),
+		SeriesDisplay:   seriesDisp,
+		AudibleASIN:     strings.TrimSpace(b.AudibleASIN),
+		FormatCodec:     formatFormatCodecFromBook(b),
+		AudioDisplay:    formatAudioStream(b.BitrateKbps, b.Channels),
+		ChapterDisplay:  chDisp,
+		DurationDisplay: formatDuration(b.DurationSec),
+		SizeDisplay:     formatBytes(b.FileSize),
+		RelativePath:    b.RelativePath,
+		HasCover:        b.HasCover == nil || *b.HasCover,
+	}
+}
+
 func buildDuplicateGroupCardVMs(groups []store.DuplicateGroup) []dupGroupCardVM {
 	out := make([]dupGroupCardVM, 0, len(groups))
 	for _, g := range groups {
 		tierLabel, tierClass := formatDuplicateTierBadge(g.MatchTier)
 		confPct := int(math.Round(g.Confidence * 100.0))
 
+		winnerID := g.RecommendedBookID
+		if winnerID == "" && len(g.Members) > 0 {
+			winnerID = g.Members[0].Book.ForgeID
+		}
+
 		maxAbsDelta := 0.0
 		hasAnyDurDelta := false
 		members := make([]dupMemberCardVM, 0, len(g.Members))
 		for _, m := range g.Members {
 			b := m.Book
-			seriesDisp := strings.TrimSpace(b.Series)
-			if seriesDisp != "" && strings.TrimSpace(b.SeriesIndex) != "" {
-				seriesDisp = fmt.Sprintf("%s #%s", seriesDisp, strings.TrimSpace(b.SeriesIndex))
-			}
-
-			chDisp := "—"
-			if b.ChapterCount != nil {
-				chDisp = fmt.Sprintf("%d ch", *b.ChapterCount)
-			}
-
-			deltaDisp := "baseline"
-			deltaClass := "badge-shelved"
-			if !m.IsRecommended {
-				if b.DurationSec > 0 && len(g.Members) > 0 && g.Members[0].Book.DurationSec > 0 {
-					hasAnyDurDelta = true
-					absD := math.Abs(m.DurationDeltaPct)
-					if absD > maxAbsDelta {
-						maxAbsDelta = absD
-					}
-					sign := "+"
-					if m.DurationDeltaPct < 0 {
-						sign = ""
-					}
-					deltaDisp = fmt.Sprintf("%s%.1f%% Δ", sign, m.DurationDeltaPct)
-					switch {
-					case absD <= pipeline.DupSameRecordingMaxDeltaPct:
-						deltaClass = "badge-done"
-					case absD <= pipeline.DupModerateDeltaMaxPct:
-						deltaClass = "badge-pending"
-					default:
-						deltaClass = "badge-warn"
-					}
-				} else {
-					deltaDisp = "n/a"
-					deltaClass = "badge-subtle"
-				}
-			}
-
-			hasCover := b.HasCover == nil || *b.HasCover
-			recReason := ""
+			card := buildSingleDupMemberCardVM(b)
+			card.IsRecommended = m.IsRecommended
+			card.DeltaDisplay = "baseline"
+			card.DeltaClass = "badge-shelved"
 			if m.IsRecommended {
-				recReason = g.RecommendReason
+				card.RecommendReason = g.RecommendReason
+			} else if b.DurationSec > 0 && len(g.Members) > 0 && g.Members[0].Book.DurationSec > 0 {
+				hasAnyDurDelta = true
+				absD := math.Abs(m.DurationDeltaPct)
+				if absD > maxAbsDelta {
+					maxAbsDelta = absD
+				}
+				sign := "+"
+				if m.DurationDeltaPct < 0 {
+					sign = ""
+				}
+				card.DeltaDisplay = fmt.Sprintf("%s%.1f%% Δ", sign, m.DurationDeltaPct)
+				switch {
+				case absD <= pipeline.DupSameRecordingMaxDeltaPct:
+					card.DeltaClass = "badge-done"
+				case absD <= pipeline.DupModerateDeltaMaxPct:
+					card.DeltaClass = "badge-pending"
+				default:
+					card.DeltaClass = "badge-warn"
+				}
+			} else {
+				card.DeltaDisplay = "n/a"
+				card.DeltaClass = "badge-subtle"
 			}
-			members = append(members, dupMemberCardVM{
-				ForgeID:         b.ForgeID,
-				ShortID:         shortID(b.ForgeID),
-				Title:           bookDisplayName(b),
-				Author:          strings.TrimSpace(b.Author),
-				Narrator:        strings.TrimSpace(b.Narrator),
-				SeriesDisplay:   seriesDisp,
-				AudibleASIN:     strings.TrimSpace(b.AudibleASIN),
-				FormatCodec:     formatFormatCodecFromBook(b),
-				AudioDisplay:    formatAudioStream(b.BitrateKbps, b.Channels),
-				ChapterDisplay:  chDisp,
-				DurationDisplay: formatDuration(b.DurationSec),
-				DeltaDisplay:    deltaDisp,
-				DeltaClass:      deltaClass,
-				SizeDisplay:     formatBytes(b.FileSize),
-				RelativePath:    b.RelativePath,
-				HasCover:        hasCover,
-				IsRecommended:   m.IsRecommended,
-				RecommendReason: recReason,
-			})
+			members = append(members, card)
 		}
 
 		runtimeNote := ""
@@ -258,6 +292,7 @@ func buildDuplicateGroupCardVMs(groups []store.DuplicateGroup) []dupGroupCardVM 
 
 		out = append(out, dupGroupCardVM{
 			ID:              g.ID,
+			WinnerID:        winnerID,
 			TierLabel:       tierLabel,
 			TierClass:       tierClass,
 			MatchReason:     g.MatchReason,
@@ -288,7 +323,39 @@ func formatDuplicateTierBadge(t store.DuplicateMatchTier) (label, class string) 
 
 func (s *Server) queryLibraryDuplicatesVM(ctx context.Context, tier, search string, requestedPage int) (*libraryDuplicatesVM, pagerVM) {
 	counts, _ := s.store.CountDuplicateGroups(ctx)
+	ignoredCount, _ := s.store.CountIgnoredDuplicatePairs(ctx)
 	scanStatus := s.loadDuplicateScanStatus(ctx, counts)
+
+	vm := &libraryDuplicatesVM{
+		ActiveTier:   tier,
+		Search:       search,
+		Counts:       counts,
+		IgnoredCount: ignoredCount,
+		Chips:        buildDuplicateTierChips(counts, ignoredCount, tier),
+		ScanStatus:   scanStatus,
+	}
+
+	if tier == "ignored" {
+		_, matchedCount, _ := s.store.ListIgnoredDuplicatePairDetails(ctx, search, 1, 0)
+		filtered := strings.TrimSpace(search) != ""
+		pager, offset := buildPagerVM(requestedPage, duplicatesPageSize, matchedCount, ignoredCount, filtered, "ignored pair", "ignored pairs", "")
+		details, _, err := s.store.ListIgnoredDuplicatePairDetails(ctx, search, duplicatesPageSize, offset)
+		if err != nil {
+			s.logger.Warn("failed listing ignored duplicate pairs", "err", err)
+		}
+		pairs := make([]dupIgnoredPairVM, 0, len(details))
+		for _, d := range details {
+			pairs = append(pairs, dupIgnoredPairVM{
+				BookIDA:   d.BookIDA,
+				BookIDB:   d.BookIDB,
+				BookA:     buildSingleDupMemberCardVM(d.BookA),
+				BookB:     buildSingleDupMemberCardVM(d.BookB),
+				IgnoredAt: d.CreatedAt.UTC().Format("2006-01-02 15:04 UTC"),
+			})
+		}
+		vm.IgnoredPairs = pairs
+		return vm, pager
+	}
 
 	_, matchedCount, _ := s.store.ListDuplicateGroups(ctx, store.DuplicateGroupFilter{
 		Tier:   tier,
@@ -307,15 +374,7 @@ func (s *Server) queryLibraryDuplicatesVM(ctx context.Context, tier, search stri
 	if err != nil {
 		s.logger.Warn("failed listing duplicate groups", "err", err)
 	}
-
-	vm := &libraryDuplicatesVM{
-		ActiveTier: tier,
-		Search:     search,
-		Counts:     counts,
-		Chips:      buildDuplicateTierChips(counts, tier),
-		ScanStatus: scanStatus,
-		Groups:     buildDuplicateGroupCardVMs(groups),
-	}
+	vm.Groups = buildDuplicateGroupCardVMs(groups)
 	return vm, pager
 }
 
@@ -328,6 +387,11 @@ func (s *Server) buildLibraryDuplicatesPageVM(r *http.Request) pageVM {
 	counts := s.loadNavCounts(ctx)
 	dupVM, pager := s.queryLibraryDuplicatesVM(ctx, tier, q, page)
 
+	shown := len(dupVM.Groups)
+	if tier == "ignored" {
+		shown = len(dupVM.IgnoredPairs)
+	}
+
 	return pageVM{
 		Title:         "Library",
 		ActiveTab:     "library",
@@ -336,14 +400,14 @@ func (s *Server) buildLibraryDuplicatesPageVM(r *http.Request) pageVM {
 		LibraryLens:   "duplicates",
 		LibraryLenses: buildLibraryLenses("duplicates"),
 		Pager:         pager,
-		ShownCount:    len(dupVM.Groups),
+		ShownCount:    shown,
 		TotalTabCount: counts.LibraryBooks,
 		CountSummary:  pager.SummaryText,
 		Duplicates:    dupVM,
 	}
 }
 
-// --- REST JSON API handlers for Stage 4A ---
+// --- REST JSON API handlers for Stage 4A & 4B ---
 
 func (s *Server) handleListLibraryDuplicatesAPI(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
@@ -357,6 +421,45 @@ func (s *Server) handleListLibraryDuplicatesAPI(w http.ResponseWriter, r *http.R
 		writeAPIError(w, http.StatusInternalServerError, "failed counting duplicate groups: "+err.Error())
 		return
 	}
+	ignoredCount, _ := s.store.CountIgnoredDuplicatePairs(ctx)
+	scanStatus := s.loadDuplicateScanStatus(ctx, counts)
+
+	var lastScanAt *time.Time
+	if counts.LastUpdatedAt != nil {
+		lastScanAt = counts.LastUpdatedAt
+	}
+	if doneJobs, jErr := s.store.ListJobs(ctx, store.JobFilter{Type: store.JobTypeLibraryDuplicateScan, Status: store.JobStatusDone, Limit: 1}); jErr == nil && len(doneJobs) > 0 && doneJobs[0].FinishedAt != nil {
+		lastScanAt = doneJobs[0].FinishedAt
+	}
+
+	summary := map[string]any{
+		"total_groups":  counts.TotalOpen,
+		"exact_groups":  counts.ExactOpen,
+		"fuzzy_groups":  counts.FuzzyOpen,
+		"ignored_pairs": ignoredCount,
+		"scan_running":  scanStatus.ScanRunning,
+		"last_scan_at":  lastScanAt,
+	}
+
+	if tier == "ignored" {
+		pairs, matched, listErr := s.store.ListIgnoredDuplicatePairDetails(ctx, q, limit, offset)
+		if listErr != nil {
+			writeAPIError(w, http.StatusInternalServerError, listErr.Error())
+			return
+		}
+		if pairs == nil {
+			pairs = []store.IgnoredDuplicatePairDetail{}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"summary":       summary,
+			"tier":          tier,
+			"matched_total": matched,
+			"count":         len(pairs),
+			"ignored_pairs": pairs,
+		})
+		return
+	}
+
 	groups, matched, err := s.store.ListDuplicateGroups(ctx, store.DuplicateGroupFilter{
 		Tier:   tier,
 		Search: q,
@@ -370,24 +473,9 @@ func (s *Server) handleListLibraryDuplicatesAPI(w http.ResponseWriter, r *http.R
 	if groups == nil {
 		groups = []store.DuplicateGroup{}
 	}
-	scanStatus := s.loadDuplicateScanStatus(ctx, counts)
-
-	var lastScanAt *time.Time
-	if counts.LastUpdatedAt != nil {
-		lastScanAt = counts.LastUpdatedAt
-	}
-	if doneJobs, jErr := s.store.ListJobs(ctx, store.JobFilter{Type: store.JobTypeLibraryDuplicateScan, Status: store.JobStatusDone, Limit: 1}); jErr == nil && len(doneJobs) > 0 && doneJobs[0].FinishedAt != nil {
-		lastScanAt = doneJobs[0].FinishedAt
-	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"summary": map[string]any{
-			"total_groups": counts.TotalOpen,
-			"exact_groups": counts.ExactOpen,
-			"fuzzy_groups": counts.FuzzyOpen,
-			"scan_running": scanStatus.ScanRunning,
-			"last_scan_at": lastScanAt,
-		},
+		"summary":       summary,
 		"tier":          tier,
 		"matched_total": matched,
 		"count":         len(groups),
@@ -405,6 +493,189 @@ func (s *Server) handleEnqueueLibraryDuplicateScanAPI(w http.ResponseWriter, r *
 		"job":             job,
 		"already_running": alreadyRunning,
 	})
+}
+
+func (s *Server) handleMoveDuplicateLoserAPI(w http.ResponseWriter, r *http.Request) {
+	groupID, err := parsePathID(r, "id")
+	if err != nil {
+		writeAPIError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	var payload struct {
+		WinnerID string `json:"winner_id"`
+		LoserID  string `json:"loser_id"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&payload); err != nil {
+		writeAPIError(w, http.StatusBadRequest, "invalid JSON payload")
+		return
+	}
+	res, err := s.pipeline.MoveDuplicateLoserToHolding(r.Context(), groupID, payload.WinnerID, payload.LoserID)
+	if err != nil {
+		writeDuplicateDispositionError(w, err)
+		return
+	}
+	s.bus.Publish(jobs.Event{Type: jobs.EventBookUpdated, ForgeID: res.Winner.ForgeID})
+	s.bus.Publish(jobs.Event{Type: jobs.EventOperationRecorded, ForgeID: res.Winner.ForgeID})
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleDeleteDuplicateLoserAPI(w http.ResponseWriter, r *http.Request) {
+	groupID, err := parsePathID(r, "id")
+	if err != nil {
+		writeAPIError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	var payload struct {
+		WinnerID string `json:"winner_id"`
+		LoserID  string `json:"loser_id"`
+		Confirm  bool   `json:"confirm"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&payload); err != nil {
+		writeAPIError(w, http.StatusBadRequest, "invalid JSON payload")
+		return
+	}
+	if !payload.Confirm {
+		writeAPIError(w, http.StatusBadRequest, "explicit confirmation (confirm=true) is required for permanent deletion")
+		return
+	}
+	s.cancelActiveBookJobs(r.Context(), payload.LoserID)
+	res, err := s.pipeline.DeleteDuplicateLoser(r.Context(), groupID, payload.WinnerID, payload.LoserID)
+	if err != nil {
+		writeDuplicateDispositionError(w, err)
+		return
+	}
+	s.bus.Publish(jobs.Event{Type: jobs.EventBookUpdated, ForgeID: payload.LoserID})
+	s.bus.Publish(jobs.Event{Type: jobs.EventOperationRecorded, ForgeID: payload.WinnerID})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"deleted_forge_id": res.Book.ForgeID,
+		"deleted_path":     res.DeletedPath,
+		"was_folder":       res.WasFolder,
+	})
+}
+
+func (s *Server) handleTransplantDuplicateAPI(w http.ResponseWriter, r *http.Request) {
+	groupID, err := parsePathID(r, "id")
+	if err != nil {
+		writeAPIError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	var req pipeline.TransplantDuplicateRequest
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&req); err != nil {
+		writeAPIError(w, http.StatusBadRequest, "invalid JSON payload")
+		return
+	}
+	req.GroupID = groupID
+	res, err := s.pipeline.TransplantDuplicateAndDispose(r.Context(), req)
+	if err != nil {
+		writeDuplicateDispositionError(w, err)
+		return
+	}
+	s.bus.Publish(jobs.Event{Type: jobs.EventBookUpdated, ForgeID: res.Winner.ForgeID})
+	s.bus.Publish(jobs.Event{Type: jobs.EventOperationRecorded, ForgeID: res.Winner.ForgeID})
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleRecommendDuplicateAPI(w http.ResponseWriter, r *http.Request) {
+	groupID, err := parsePathID(r, "id")
+	if err != nil {
+		writeAPIError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	var payload struct {
+		WinnerID string `json:"winner_id"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&payload); err != nil {
+		writeAPIError(w, http.StatusBadRequest, "invalid JSON payload")
+		return
+	}
+	if err := s.pipeline.SwapDuplicateGroupRecommended(r.Context(), groupID, payload.WinnerID); err != nil {
+		writeDuplicateDispositionError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"group_id": groupID, "recommended_book_id": payload.WinnerID})
+}
+
+func (s *Server) handleIgnoreDuplicateAPI(w http.ResponseWriter, r *http.Request) {
+	groupID, err := parsePathID(r, "id")
+	if err != nil {
+		writeAPIError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	var payload struct {
+		LoserID string `json:"loser_id"`
+		BookIDA string `json:"book_id_a"`
+		BookIDB string `json:"book_id_b"`
+	}
+	body, _ := io.ReadAll(io.LimitReader(r.Body, 1<<16))
+	if len(strings.TrimSpace(string(body))) > 0 {
+		if err := json.Unmarshal(body, &payload); err != nil {
+			writeAPIError(w, http.StatusBadRequest, "invalid JSON payload")
+			return
+		}
+	}
+
+	var added int
+	switch {
+	case strings.TrimSpace(payload.BookIDA) != "" && strings.TrimSpace(payload.BookIDB) != "":
+		if err := s.pipeline.IgnoreDuplicatePairDirect(r.Context(), groupID, payload.BookIDA, payload.BookIDB); err != nil {
+			writeDuplicateDispositionError(w, err)
+			return
+		}
+		added = 1
+	case strings.TrimSpace(payload.LoserID) != "":
+		added, err = s.pipeline.IgnoreDuplicateMember(r.Context(), groupID, payload.LoserID)
+		if err != nil {
+			writeDuplicateDispositionError(w, err)
+			return
+		}
+	default:
+		added, err = s.pipeline.IgnoreDuplicateGroup(r.Context(), groupID)
+		if err != nil {
+			writeDuplicateDispositionError(w, err)
+			return
+		}
+	}
+	s.bus.Publish(jobs.Event{Type: jobs.EventBookUpdated})
+	writeJSON(w, http.StatusOK, map[string]any{"group_id": groupID, "ignored_pairs_added": added})
+}
+
+func (s *Server) handleUnignoreDuplicateAPI(w http.ResponseWriter, r *http.Request) {
+	var payload struct {
+		BookIDA string `json:"book_id_a"`
+		BookIDB string `json:"book_id_b"`
+	}
+	body, _ := io.ReadAll(io.LimitReader(r.Body, 1<<16))
+	if len(strings.TrimSpace(string(body))) > 0 {
+		if err := json.Unmarshal(body, &payload); err != nil {
+			writeAPIError(w, http.StatusBadRequest, "invalid JSON payload")
+			return
+		}
+	}
+	if payload.BookIDA == "" {
+		payload.BookIDA = r.URL.Query().Get("book_id_a")
+	}
+	if payload.BookIDB == "" {
+		payload.BookIDB = r.URL.Query().Get("book_id_b")
+	}
+	if err := s.pipeline.UnignoreDuplicatePair(r.Context(), payload.BookIDA, payload.BookIDB); err != nil {
+		writeDuplicateDispositionError(w, err)
+		return
+	}
+	s.bus.Publish(jobs.Event{Type: jobs.EventBookUpdated})
+	writeJSON(w, http.StatusOK, map[string]any{"unignored": true})
+}
+
+func writeDuplicateDispositionError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		writeAPIError(w, http.StatusNotFound, err.Error())
+	case errors.Is(err, store.ErrInvalidInput), errors.Is(err, pipeline.ErrMissingCoreMetadata), errors.Is(err, pipeline.ErrPathOutsideRoots), errors.Is(err, pipeline.ErrShelfCollision):
+		writeAPIError(w, http.StatusBadRequest, err.Error())
+	case errors.Is(err, pipeline.ErrPermissionPreflight):
+		writeAPIError(w, http.StatusForbidden, err.Error())
+	default:
+		writeAPIError(w, http.StatusInternalServerError, err.Error())
+	}
 }
 
 func (s *Server) enqueueLibraryDuplicateScan(ctx context.Context) (store.Job, bool, error) {
@@ -452,21 +723,22 @@ func (s *Server) enqueueLibraryDuplicateScan(ctx context.Context) (store.Job, bo
 	return job, false, err
 }
 
-// --- HTMX UI handlers for Stage 4A ---
+// --- HTMX UI handlers for Stage 4A & 4B ---
 
-func (s *Server) handleLibraryDuplicatesListUI(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
-	tier := normalizeDuplicateTierFilter(r.URL.Query().Get("tier"))
-	q := strings.TrimSpace(r.URL.Query().Get("q"))
-	page := parsePageParam(r)
-
+func (s *Server) writeDuplicatesListResponse(w http.ResponseWriter, ctx context.Context, tier, q string, page int, toastErr bool, toastMsg string, oobContainer bool) {
 	dupVM, pager := s.queryLibraryDuplicatesVM(ctx, tier, q, page)
 
 	var out bytes.Buffer
-	if err := s.templates.ExecuteTemplate(&out, "duplicates_groups_list", dupVM); err != nil {
-		s.logger.Error("template render failed", "template", "duplicates_groups_list", "err", err)
-		http.Error(w, "template error", http.StatusInternalServerError)
-		return
+	if oobContainer {
+		out.WriteString(`<div id="duplicates-groups-container" hx-swap-oob="innerHTML">`)
+		_ = s.templates.ExecuteTemplate(&out, "duplicates_groups_list", dupVM)
+		out.WriteString(`</div>`)
+	} else {
+		if err := s.templates.ExecuteTemplate(&out, "duplicates_groups_list", dupVM); err != nil {
+			s.logger.Error("template render failed", "template", "duplicates_groups_list", "err", err)
+			http.Error(w, "template error", http.StatusInternalServerError)
+			return
+		}
 	}
 	s.writeTablePagerOOB(&out, pager)
 	out.WriteString(`<div id="duplicates-tier-chips" class="health-chips-bar" hx-swap-oob="outerHTML">`)
@@ -475,9 +747,24 @@ func (s *Server) handleLibraryDuplicatesListUI(w http.ResponseWriter, r *http.Re
 	out.WriteString(`<span id="duplicates-scan-status" class="muted" style="font-size:11px;" hx-swap-oob="outerHTML">`)
 	_ = s.templates.ExecuteTemplate(&out, "duplicates_scan_status_inner", dupVM.ScanStatus)
 	out.WriteString(`</span>`)
+	if toastMsg != "" {
+		cls := "notice-ok"
+		if toastErr {
+			cls = "notice-err"
+		}
+		fmt.Fprintf(&out, `<div id="toast-area" hx-swap-oob="innerHTML"><div class="notice %s">%s</div></div>`, cls, template.HTMLEscapeString(toastMsg))
+	}
+	writeNavPillsOOB(&out, s.loadNavCounts(ctx))
 
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	_, _ = w.Write(out.Bytes())
+}
+
+func (s *Server) handleLibraryDuplicatesListUI(w http.ResponseWriter, r *http.Request) {
+	tier := normalizeDuplicateTierFilter(r.URL.Query().Get("tier"))
+	q := strings.TrimSpace(r.URL.Query().Get("q"))
+	page := parsePageParam(r)
+	s.writeDuplicatesListResponse(w, r.Context(), tier, q, page, false, "", false)
 }
 
 func (s *Server) handleLibraryDuplicatesScanUI(w http.ResponseWriter, r *http.Request) {
@@ -497,4 +784,202 @@ func (s *Server) handleLibraryDuplicatesScanUI(w http.ResponseWriter, r *http.Re
 	writeNavPillsOOB(&out, s.loadNavCounts(r.Context()))
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	_, _ = w.Write(out.Bytes())
+}
+
+func (s *Server) handleMoveDuplicateLoserUI(w http.ResponseWriter, r *http.Request) {
+	groupID, err := parsePathID(r, "id")
+	if err != nil {
+		s.renderNotice(w, true, err.Error())
+		return
+	}
+	_ = r.ParseForm()
+	winnerID := strings.TrimSpace(r.FormValue("winner_id"))
+	loserID := strings.TrimSpace(r.FormValue("loser_id"))
+	tier := normalizeDuplicateTierFilter(r.FormValue("tier"))
+	q := strings.TrimSpace(r.FormValue("q"))
+	page, _ := strconv.Atoi(strings.TrimSpace(r.FormValue("page")))
+
+	res, err := s.pipeline.MoveDuplicateLoserToHolding(r.Context(), groupID, winnerID, loserID)
+	if err != nil {
+		s.writeDuplicatesListResponse(w, r.Context(), tier, q, page, true, "Move to Holding failed: "+err.Error(), false)
+		return
+	}
+	s.bus.Publish(jobs.Event{Type: jobs.EventBookUpdated, ForgeID: res.Winner.ForgeID})
+	s.bus.Publish(jobs.Event{Type: jobs.EventOperationRecorded, ForgeID: res.Winner.ForgeID})
+
+	msg := fmt.Sprintf("Moved %q to Holding -> Duplicates (%s)", bookDisplayName(res.Loser), filepath.Base(res.HoldingPath))
+	s.writeDuplicatesListResponse(w, r.Context(), tier, q, page, false, msg, false)
+}
+
+func (s *Server) handleTransplantDuplicateModalUI(w http.ResponseWriter, r *http.Request) {
+	groupID, err := parsePathID(r, "id")
+	if err != nil {
+		s.renderNotice(w, true, err.Error())
+		return
+	}
+	winnerID := strings.TrimSpace(r.URL.Query().Get("winner_id"))
+	loserID := strings.TrimSpace(r.URL.Query().Get("loser_id"))
+	tier := normalizeDuplicateTierFilter(r.URL.Query().Get("tier"))
+	q := strings.TrimSpace(r.URL.Query().Get("q"))
+
+	winner, err := s.store.GetBook(r.Context(), winnerID)
+	if err != nil {
+		s.renderNotice(w, true, "Winner book not found: "+err.Error())
+		return
+	}
+	loser, err := s.store.GetBook(r.Context(), loserID)
+	if err != nil {
+		s.renderNotice(w, true, "Other book not found: "+err.Error())
+		return
+	}
+
+	fmtYear := func(y *int) string {
+		if y == nil || *y <= 0 {
+			return ""
+		}
+		return strconv.Itoa(*y)
+	}
+	fmtSeries := func(series, idx string) string {
+		if series != "" && idx != "" {
+			return fmt.Sprintf("%s #%s", series, idx)
+		}
+		return series
+	}
+	addRow := func(label, left, right string) archiveCompareRowVM {
+		return archiveCompareRowVM{
+			Label:   label,
+			Left:    left,
+			Right:   right,
+			Changed: strings.TrimSpace(left) != strings.TrimSpace(right),
+		}
+	}
+
+	rows := []archiveCompareRowVM{
+		addRow("Author", winner.Author, loser.Author),
+		addRow("Title", winner.Title, loser.Title),
+		addRow("Subtitle", winner.Subtitle, loser.Subtitle),
+		addRow("Series", fmtSeries(winner.Series, winner.SeriesIndex), fmtSeries(loser.Series, loser.SeriesIndex)),
+		addRow("Narrator", winner.Narrator, loser.Narrator),
+		addRow("Year", fmtYear(winner.Year), fmtYear(loser.Year)),
+		addRow("Audible ASIN", winner.AudibleASIN, loser.AudibleASIN),
+		addRow("Genre", winner.Genre, loser.Genre),
+		addRow("Publisher", winner.Publisher, loser.Publisher),
+		addRow("Language", winner.Language, loser.Language),
+		addRow("Description", winner.Comment, loser.Comment),
+	}
+
+	defaultPullCover := (winner.HasCover == nil || !*winner.HasCover) && (loser.HasCover == nil || *loser.HasCover)
+
+	s.renderTemplate(w, "library_duplicate_transplant_modal", dupTransplantModalVM{
+		GroupID:          groupID,
+		ActiveTier:       tier,
+		Search:           q,
+		Winner:           buildSingleDupMemberCardVM(winner),
+		Loser:            buildSingleDupMemberCardVM(loser),
+		DefaultPullCover: defaultPullCover,
+		Rows:             rows,
+	})
+}
+
+func (s *Server) handleTransplantDuplicateUI(w http.ResponseWriter, r *http.Request) {
+	groupID, err := parsePathID(r, "id")
+	if err != nil {
+		s.renderNotice(w, true, err.Error())
+		return
+	}
+	_ = r.ParseForm()
+	tier := normalizeDuplicateTierFilter(r.FormValue("tier"))
+	q := strings.TrimSpace(r.FormValue("q"))
+
+	req := pipeline.TransplantDuplicateRequest{
+		GroupID:                groupID,
+		WinnerID:               strings.TrimSpace(r.FormValue("winner_id")),
+		LoserID:                strings.TrimSpace(r.FormValue("loser_id")),
+		PullMetadata:           r.FormValue("pull_metadata") == "true",
+		OverwriteExisting:      r.FormValue("overwrite_existing") == "true",
+		PullCover:              r.FormValue("pull_cover") == "true",
+		DisposeAction:          strings.TrimSpace(r.FormValue("dispose_action")),
+		ConfirmPermanentDelete: r.FormValue("confirm_permanent_delete") == "true",
+	}
+
+	res, err := s.pipeline.TransplantDuplicateAndDispose(r.Context(), req)
+	if err != nil {
+		w.Header().Set("HX-Retarget", "#transplant-modal-error")
+		w.Header().Set("HX-Reswap", "innerHTML")
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = fmt.Fprintf(w, `<div class="notice notice-err">%s</div>`, template.HTMLEscapeString(err.Error()))
+		return
+	}
+
+	s.bus.Publish(jobs.Event{Type: jobs.EventBookUpdated, ForgeID: res.Winner.ForgeID})
+	s.bus.Publish(jobs.Event{Type: jobs.EventOperationRecorded, ForgeID: res.Winner.ForgeID})
+
+	msg := fmt.Sprintf("Updated %q and moved other copy to Holding -> Duplicates", bookDisplayName(res.Winner))
+	if res.LoserDeleted {
+		msg = fmt.Sprintf("Updated %q and permanently deleted other copy", bookDisplayName(res.Winner))
+	}
+	// Empty primary body clears #modal-root while OOB updates refresh #duplicates-groups-container, chips, pager, toast, and nav pills.
+	s.writeDuplicatesListResponse(w, r.Context(), tier, q, 1, false, msg, true)
+}
+
+func (s *Server) handleRecommendDuplicateUI(w http.ResponseWriter, r *http.Request) {
+	groupID, err := parsePathID(r, "id")
+	if err != nil {
+		s.renderNotice(w, true, err.Error())
+		return
+	}
+	_ = r.ParseForm()
+	winnerID := strings.TrimSpace(r.FormValue("winner_id"))
+	tier := normalizeDuplicateTierFilter(r.FormValue("tier"))
+	q := strings.TrimSpace(r.FormValue("q"))
+	page, _ := strconv.Atoi(strings.TrimSpace(r.FormValue("page")))
+
+	if err := s.pipeline.SwapDuplicateGroupRecommended(r.Context(), groupID, winnerID); err != nil {
+		s.writeDuplicatesListResponse(w, r.Context(), tier, q, page, true, "Could not swap Keep selection: "+err.Error(), false)
+		return
+	}
+	s.writeDuplicatesListResponse(w, r.Context(), tier, q, page, false, "Updated Keep selection for duplicate group", false)
+}
+
+func (s *Server) handleIgnoreDuplicateUI(w http.ResponseWriter, r *http.Request) {
+	groupID, err := parsePathID(r, "id")
+	if err != nil {
+		s.renderNotice(w, true, err.Error())
+		return
+	}
+	_ = r.ParseForm()
+	loserID := strings.TrimSpace(r.FormValue("loser_id"))
+	tier := normalizeDuplicateTierFilter(r.FormValue("tier"))
+	q := strings.TrimSpace(r.FormValue("q"))
+	page, _ := strconv.Atoi(strings.TrimSpace(r.FormValue("page")))
+
+	var added int
+	if loserID != "" {
+		added, err = s.pipeline.IgnoreDuplicateMember(r.Context(), groupID, loserID)
+	} else {
+		added, err = s.pipeline.IgnoreDuplicateGroup(r.Context(), groupID)
+	}
+	if err != nil {
+		s.writeDuplicatesListResponse(w, r.Context(), tier, q, page, true, "Failed marking as Not Duplicates: "+err.Error(), false)
+		return
+	}
+	s.bus.Publish(jobs.Event{Type: jobs.EventBookUpdated})
+
+	msg := fmt.Sprintf("Marked %d pair(s) as Not Duplicates (excluded from future scans)", added)
+	s.writeDuplicatesListResponse(w, r.Context(), tier, q, page, false, msg, false)
+}
+
+func (s *Server) handleUnignoreDuplicateUI(w http.ResponseWriter, r *http.Request) {
+	_ = r.ParseForm()
+	bookIDA := strings.TrimSpace(r.FormValue("book_id_a"))
+	bookIDB := strings.TrimSpace(r.FormValue("book_id_b"))
+	q := strings.TrimSpace(r.FormValue("q"))
+	page, _ := strconv.Atoi(strings.TrimSpace(r.FormValue("page")))
+
+	if err := s.pipeline.UnignoreDuplicatePair(r.Context(), bookIDA, bookIDB); err != nil {
+		s.writeDuplicatesListResponse(w, r.Context(), "ignored", q, page, true, "Failed to un-ignore pair: "+err.Error(), false)
+		return
+	}
+	s.bus.Publish(jobs.Event{Type: jobs.EventBookUpdated})
+	s.writeDuplicatesListResponse(w, r.Context(), "ignored", q, page, false, "Removed pair from Ignored list - click Run Scan to re-detect", false)
 }

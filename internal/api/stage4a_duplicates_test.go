@@ -137,7 +137,7 @@ func TestStage4A_LibraryDuplicatesLensScanAndReadOnlyUI(t *testing.T) {
 	}
 
 	// 2. GET /library?lens=duplicates renders comparison cards, Recommended Keep, Play & Inspect,
-	// keeps #mini-player outside </main>, and includes ZERO destructive Stage 4B disposition buttons.
+	// and keeps #mini-player outside </main>.
 	pageRec := httptest.NewRecorder()
 	srv.ServeHTTP(pageRec, httptest.NewRequest(http.MethodGet, "/library?lens=duplicates", nil))
 	if pageRec.Code != http.StatusOK {
@@ -159,11 +159,6 @@ func TestStage4A_LibraryDuplicatesLensScanAndReadOnlyUI(t *testing.T) {
 	} {
 		if !strings.Contains(html, want) {
 			t.Errorf("GET /library?lens=duplicates missing %q", want)
-		}
-	}
-	for _, forbidden := range []string{`Archive Loser`, `Delete Loser`, `Keep Both`, `Move to Holding`, `Transplant`} {
-		if strings.Contains(html, forbidden) {
-			t.Errorf("Stage 4A read-only lens must not render disposition control %q", forbidden)
 		}
 	}
 	if strings.Index(html, `</main>`) > strings.Index(html, `<div id="mini-player"></div>`) {

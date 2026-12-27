@@ -59,6 +59,25 @@ type NormalizeFailureSnapshot struct {
 	Error        string `json:"error"`
 }
 
+// DuplicateResolveSnapshot captures before/after state for Stage 4B library duplicate
+// dispositions (move_to_holding, delete, or transplant) logged on the kept winner book.
+type DuplicateResolveSnapshot struct {
+	Action         string         `json:"action"` // "move_to_holding" | "delete" | "transplant"
+	GroupID        int64          `json:"group_id,omitempty"`
+	WinnerID       string         `json:"winner_id"`
+	WinnerPath     string         `json:"winner_path,omitempty"`
+	WinnerRelPath  string         `json:"winner_relative_path,omitempty"`
+	WinnerTags     media.Metadata `json:"winner_tags,omitempty"`
+	LoserID        string         `json:"loser_id"`
+	LoserBook      *store.Book    `json:"loser_book,omitempty"`
+	LoserPath      string         `json:"loser_path,omitempty"`
+	HoldingBucket  string         `json:"holding_bucket,omitempty"`
+	HoldingPath    string         `json:"holding_path,omitempty"`
+	Deleted        bool           `json:"deleted,omitempty"`
+	PulledMetadata bool           `json:"pulled_metadata,omitempty"`
+	PulledCover    bool           `json:"pulled_cover,omitempty"`
+}
+
 // RevertOperation reverts a recorded operation from operations_log using its
 // before_json and after_json snapshots, stamps reverted_at on the original
 // record, and appends a forward revert audit entry.
@@ -82,6 +101,8 @@ func (p *Pipeline) RevertOperation(ctx context.Context, opID int64) (store.Opera
 		revertBefore, revertAfter, err = p.revertConvert(ctx, op)
 	case store.OperationNormalize:
 		revertBefore, revertAfter, err = p.revertNormalize(ctx, op)
+	case store.OperationDuplicateResolve:
+		revertBefore, revertAfter, err = p.revertDuplicateResolve(ctx, op)
 	default:
 		return store.Operation{}, fmt.Errorf("%w: operation type %q", ErrNotRevertible, op.Operation)
 	}
@@ -298,6 +319,96 @@ func (p *Pipeline) revertNormalize(ctx context.Context, op store.Operation) (str
 	beforeBytes := mustJSON(NormalizeSnapshot{Path: after.Path, RelativePath: after.RelativePath, Tags: prevMeta})
 	afterBytes := mustJSON(NormalizeSnapshot{Path: currentPath, RelativePath: before.RelativePath, Tags: restoredMeta})
 	return beforeBytes, afterBytes, nil
+}
+
+func (p *Pipeline) revertDuplicateResolve(ctx context.Context, op store.Operation) (string, string, error) {
+	var before, after DuplicateResolveSnapshot
+	if err := json.Unmarshal([]byte(op.BeforeJSON), &before); err != nil {
+		return "", "", fmt.Errorf("decoding duplicate_resolve before_json: %w", err)
+	}
+	if err := json.Unmarshal([]byte(op.AfterJSON), &after); err != nil {
+		return "", "", fmt.Errorf("decoding duplicate_resolve after_json: %w", err)
+	}
+	if after.Deleted {
+		return "", "", fmt.Errorf("%w: permanent duplicate deletion cannot be reverted", ErrNotRevertible)
+	}
+
+	// 1. If transplant moved or retagged the winner, restore winner first (so if winner moved
+	// into loser's old folder, that folder becomes free before restoring loser).
+	if after.Action == "transplant" && before.WinnerPath != "" && after.WinnerPath != "" {
+		currentWinner := after.WinnerPath
+		if filepath.Clean(after.WinnerPath) != filepath.Clean(before.WinnerPath) {
+			if err := moveLibraryFileSafely(after.WinnerPath, before.WinnerPath); err != nil {
+				return "", "", fmt.Errorf("moving winner %q back to %q: %w", after.WinnerPath, before.WinnerPath, err)
+			}
+			if p.cfg.Paths.LibraryDir != "" {
+				afterDir := filepath.Dir(after.WinnerPath)
+				beforeDir := filepath.Dir(before.WinnerPath)
+				if filepath.Clean(afterDir) != filepath.Clean(beforeDir) {
+					if !dirHasAudioFiles(afterDir) {
+						_ = os.Remove(identity.SidecarPath(afterDir))
+					}
+					removeEmptyParents(afterDir, p.cfg.Paths.LibraryDir)
+				}
+				_ = identity.WriteSidecar(beforeDir, op.ForgeID)
+			}
+			currentWinner = before.WinnerPath
+		}
+		if before.WinnerTags.EffectiveTitle() != "" || before.WinnerTags.EffectiveAuthor() != "" {
+			if _, restoredMeta, err := media.WriteTags(ctx, currentWinner, media.PatchFromMetadata(before.WinnerTags), p.cfg.Safety.SafeTagWrites); err == nil {
+				if book, bErr := p.store.GetBook(ctx, op.ForgeID); bErr == nil {
+					applyMetadataToBook(&book, restoredMeta)
+					if before.WinnerRelPath != "" {
+						book.RelativePath = before.WinnerRelPath
+					} else {
+						book.RelativePath = p.relativePath(currentWinner)
+					}
+					if st, stErr := os.Stat(currentWinner); stErr == nil {
+						book.FileSize = st.Size()
+						book.FileMtime = st.ModTime().Unix()
+					}
+					_, _ = p.store.UpdateBook(ctx, book)
+				}
+			}
+		}
+	}
+
+	// 2. Restore loser from Holding -> Duplicates back to its pre-disposition library path.
+	if after.HoldingPath != "" && before.LoserPath != "" {
+		info, err := os.Stat(after.HoldingPath)
+		if err != nil {
+			return "", "", fmt.Errorf("holding copy %q unavailable for revert: %w", after.HoldingPath, err)
+		}
+		if info.IsDir() {
+			if err := moveLibraryFolderSafely(after.HoldingPath, before.LoserPath); err != nil {
+				return "", "", fmt.Errorf("restoring loser folder %q -> %q: %w", after.HoldingPath, before.LoserPath, err)
+			}
+			if before.LoserBook != nil {
+				_ = identity.WriteSidecar(before.LoserPath, before.LoserBook.ForgeID)
+			}
+		} else {
+			if err := moveLibraryFileSafely(after.HoldingPath, before.LoserPath); err != nil {
+				return "", "", fmt.Errorf("restoring loser file %q -> %q: %w", after.HoldingPath, before.LoserPath, err)
+			}
+			if before.LoserBook != nil {
+				_ = identity.WriteSidecar(filepath.Dir(before.LoserPath), before.LoserBook.ForgeID)
+			}
+		}
+		if dupRoot, ok := p.HoldingBucketDir(HoldingBucketDuplicates); ok && dupRoot != "" {
+			removeEmptyParents(filepath.Dir(after.HoldingPath), dupRoot)
+		}
+		if before.LoserBook != nil {
+			restored := *before.LoserBook
+			restored.Disposition = store.DispositionShelved
+			if _, err := p.store.GetBook(ctx, restored.ForgeID); errors.Is(err, store.ErrNotFound) {
+				if _, cErr := p.store.CreateBook(ctx, restored); cErr != nil {
+					return "", "", fmt.Errorf("recreating restored book %q in SQLite: %w", restored.ForgeID, cErr)
+				}
+			}
+		}
+	}
+
+	return op.AfterJSON, op.BeforeJSON, nil
 }
 
 func mustJSON(v any) string {

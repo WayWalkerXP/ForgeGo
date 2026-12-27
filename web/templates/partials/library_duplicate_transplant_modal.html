@@ -1,0 +1,151 @@
+{{define "library_duplicate_transplant_modal"}}
+<div class="modal-backdrop" onclick="if (event.target === this) forgeCloseModal()">
+  <div class="modal-dialog" role="dialog" aria-modal="true" data-dup-transplant-group="{{.GroupID}}">
+    <div class="modal-header">
+      <div>
+        <h2 class="modal-title">Pull Metadata / Cover onto Kept Audio</h2>
+        <div class="muted" style="font-size: 11px;">
+          Keep audio <span title="{{.Winner.ForgeID}}">{{.Winner.ShortID}}</span> ← pull from <span title="{{.Loser.ForgeID}}">{{.Loser.ShortID}}</span>
+        </div>
+      </div>
+      <div class="modal-header-actions">
+        <button type="button" class="btn btn-xs" onclick="forgeCloseModal()" title="Close (Esc)">✕</button>
+      </div>
+    </div>
+
+    <div id="transplant-modal-error"></div>
+
+    <div class="modal-body">
+      <div class="compare-covers">
+        <div class="compare-cover-col">
+          <div class="compare-col-title">
+            KEPT AUDIO ({{.Winner.ShortID}})
+            <span class="badge badge-shelved" style="margin-left:6px;">Keep Audio</span>
+          </div>
+          <div style="display:flex;gap:10px;align-items:flex-start;">
+            <div class="cover-box cover-box-sm">
+              <img src="/api/books/{{.Winner.ForgeID}}/cover"
+                   alt="Winner cover"
+                   class="cover-img"
+                   onerror="this.style.display='none'; this.nextElementSibling.style.display='flex';">
+              <div class="cover-placeholder" style="display:none;">No Cover</div>
+            </div>
+            <div style="font-size:11px;min-width:0;">
+              <div><strong>{{.Winner.Title}}</strong></div>
+              <div class="muted">{{.Winner.Author}}</div>
+              <div style="margin-top:4px;">{{.Winner.FormatCodec}} · <strong>{{.Winner.AudioDisplay}}</strong> · {{.Winner.ChapterDisplay}} · {{.Winner.DurationDisplay}}</div>
+              <div class="muted" style="font-size:10px;word-break:break-all;">{{.Winner.RelativePath}}</div>
+              <button type="button" class="btn btn-xs btn-play" style="margin-top:5px;" onclick="openPlayer('{{.Winner.ForgeID}}')">▶ Sample Winner</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="compare-cover-col">
+          <div class="compare-col-title">
+            SOURCE METADATA / COVER ({{.Loser.ShortID}})
+            <span class="badge badge-duplicate" style="margin-left:6px;">Dispose After Pull</span>
+          </div>
+          <div style="display:flex;gap:10px;align-items:flex-start;">
+            <div class="cover-box cover-box-sm">
+              <img src="/api/books/{{.Loser.ForgeID}}/cover"
+                   alt="Loser cover"
+                   class="cover-img"
+                   onerror="this.style.display='none'; this.nextElementSibling.style.display='flex';">
+              <div class="cover-placeholder" style="display:none;">No Cover</div>
+            </div>
+            <div style="font-size:11px;min-width:0;">
+              <div><strong>{{.Loser.Title}}</strong></div>
+              <div class="muted">{{.Loser.Author}}</div>
+              <div style="margin-top:4px;">{{.Loser.FormatCodec}} · <strong>{{.Loser.AudioDisplay}}</strong> · {{.Loser.ChapterDisplay}} · {{.Loser.DurationDisplay}}</div>
+              <div class="muted" style="font-size:10px;word-break:break-all;">{{.Loser.RelativePath}}</div>
+              <button type="button" class="btn btn-xs btn-play" style="margin-top:5px;" onclick="openPlayer('{{.Loser.ForgeID}}')">▶ Sample Other</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <table class="diff-table" style="margin-top: 10px;">
+        <thead>
+          <tr>
+            <th style="width: 110px;">Field</th>
+            <th style="width: 44%;">Kept Copy (Current)</th>
+            <th>Other Copy (Source)</th>
+          </tr>
+        </thead>
+        <tbody>
+          {{range .Rows}}
+          <tr class="{{if .Changed}}diff-changed{{end}}">
+            <td><strong>{{.Label}}</strong></td>
+            <td class="{{if .Changed}}diff-old{{else}}muted{{end}}" style="word-break:break-word;">
+              {{if .Left}}{{.Left}}{{else}}<em>(empty)</em>{{end}}
+            </td>
+            <td class="{{if .Changed}}diff-new{{else}}muted{{end}}" style="word-break:break-word;">
+              {{if .Right}}{{.Right}}{{else}}<em>(empty)</em>{{end}}
+            </td>
+          </tr>
+          {{end}}
+        </tbody>
+      </table>
+
+      <form id="dup-transplant-form"
+            data-save-form="true"
+            data-busy-hint="Writing tags, re-pathing winner, and disposing other copy…"
+            hx-post="/ui/library/duplicates/groups/{{.GroupID}}/transplant"
+            hx-target="#modal-root"
+            hx-swap="innerHTML">
+        <input type="hidden" name="winner_id" value="{{.Winner.ForgeID}}">
+        <input type="hidden" name="loser_id" value="{{.Loser.ForgeID}}">
+        <input type="hidden" name="tier" value="{{.ActiveTier}}">
+        <input type="hidden" name="q" value="{{.Search}}">
+
+        <div class="dup-options-grid" style="margin-top: 10px;">
+          <div class="dup-option-card">
+            <div class="compare-col-title">WHAT TO PULL ONTO KEPT AUDIO</div>
+            <label style="display:flex;align-items:center;gap:6px;cursor:pointer;margin-bottom:6px;color:var(--fg0);">
+              <input type="checkbox" name="pull_metadata" value="true" checked>
+              <span>Pull metadata tags from other copy</span>
+            </label>
+            <label style="display:flex;align-items:center;gap:6px;cursor:pointer;margin-bottom:6px;margin-left:18px;color:var(--fg2);font-size:11px;">
+              <input type="checkbox" name="overwrite_existing" value="true" checked>
+              <span>Overwrite existing non-blank tags (uncheck to fill blanks only)</span>
+            </label>
+            <label style="display:flex;align-items:center;gap:6px;cursor:pointer;color:var(--fg0);">
+              <input type="checkbox" name="pull_cover" value="true" {{if .DefaultPullCover}}checked{{end}}>
+              <span>Pull cover art from other copy</span>
+            </label>
+            <div class="muted" style="margin-top:6px;font-size:10px;">
+              Rewrites winner's embedded tags, moves winner to its canonical <code>naming.go</code> folder if changed, and prunes empty old folders.
+            </div>
+          </div>
+
+          <div class="dup-option-card">
+            <div class="compare-col-title">DISPOSE OTHER COPY AFTER PULL</div>
+            <label style="display:flex;align-items:center;gap:6px;cursor:pointer;margin-bottom:6px;color:var(--fg0);">
+              <input type="radio" name="dispose_action" value="holding" checked onchange="document.getElementById('transplant-delete-confirm-wrap').style.display='none'">
+              <span>Move to <strong>Holding → Duplicates</strong> (Recommended, reversible)</span>
+            </label>
+            <label style="display:flex;align-items:center;gap:6px;cursor:pointer;color:var(--red);">
+              <input type="radio" name="dispose_action" value="delete" onchange="document.getElementById('transplant-delete-confirm-wrap').style.display='block'">
+              <span>Permanently delete other copy from disk</span>
+            </label>
+            <div id="transplant-delete-confirm-wrap" style="display:none;margin-top:6px;padding:6px;border:1px solid var(--red-dim);border-radius:2px;background:rgba(204,36,29,0.12);">
+              <label style="display:flex;align-items:flex-start;gap:6px;cursor:pointer;color:var(--fg0);font-size:11px;">
+                <input type="checkbox" name="confirm_permanent_delete" value="true" style="margin-top:2px;">
+                <span>I confirm permanent deletion of <code>{{.Loser.RelativePath}}</code> cannot be undone.</span>
+              </label>
+            </div>
+          </div>
+        </div>
+
+        <div class="modal-footer">
+          <div style="display:flex;align-items:center;gap:8px;">
+            <button type="button" class="btn" onclick="forgeCloseModal()">Cancel</button>
+            <span class="modal-saving-hint" aria-live="polite"></span>
+          </div>
+          <button type="submit" class="btn btn-ok" data-busy-label="Applying…">Pull &amp; Resolve Duplicate</button>
+        </div>
+      </form>
+    </div>
+  </div>
+</div>
+{{end}}
