@@ -1860,4 +1860,81 @@ table.dense thead th.sortable.is-sorted {
   gap: 6px;
   padding-top: 5px;
   border-top: 1px solid var(--border);
+  flex-wrap: wrap;
+}
+
+/* Stage 4C: "Not Duplicates" Rationale Modal & Ignored Rationale Display */
+.modal-dialog-ignore {
+  max-width: 580px;
+}
+
+.dup-ignore-summary {
+  background: var(--bg0);
+  border: 1px solid var(--border);
+  border-radius: 2px;
+  padding: 7px 9px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.dup-ignore-summary-row {
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 5px;
+}
+
+.dup-ignore-summary-row:last-child {
+  border-bottom: none;
+  padding-bottom: 0;
+}
+
+.dup-ignore-summary-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  color: var(--fg0);
+  font-size: 12px;
+}
+
+.reason-chips-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 5px;
+}
+
+.reason-chip {
+  background: var(--bg0);
+  color: var(--fg2);
+  border: 1px solid var(--bg2);
+  border-radius: 2px;
+  padding: 4px 8px;
+  font-size: 11px;
+  font-family: inherit;
+  cursor: pointer;
+  line-height: 1.25;
+}
+
+.reason-chip:hover {
+  background: var(--bg1);
+  color: var(--fg0);
+  border-color: var(--bg3);
+}
+
+.reason-chip.active {
+  background: rgba(250, 189, 47, 0.18);
+  color: var(--yellow);
+  border-color: var(--yellow);
+  font-weight: 600;
+}
+
+.dup-ignore-note {
+  color: var(--fg1);
+  font-size: 11px;
+  font-style: italic;
+  max-width: 420px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }

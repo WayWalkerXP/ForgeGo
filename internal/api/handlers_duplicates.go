@@ -47,31 +47,52 @@ type dupMemberCardVM struct {
 	SizeDisplay     string
 	RelativePath    string
 	HasCover        bool
+	IsDramatized    bool
 	IsRecommended   bool
 	RecommendReason string
 }
 
 type dupGroupCardVM struct {
-	ID              int64
-	WinnerID        string
-	TierLabel       string
-	TierClass       string
-	MatchReason     string
-	ConfidencePct   int
-	ConfidenceClass string
-	MemberCount     int
-	RecommendReason string
-	RuntimeNote     string
-	RuntimeClass    string
-	Members         []dupMemberCardVM
+	ID                int64
+	WinnerID          string
+	TierLabel         string
+	TierClass         string
+	MatchReason       string
+	ConfidencePct     int
+	ConfidenceClass   string
+	MemberCount       int
+	RecommendReason   string
+	RuntimeNote       string
+	RuntimeClass      string
+	DramatizedWarning string
+	Members           []dupMemberCardVM
 }
 
 type dupIgnoredPairVM struct {
-	BookIDA    string
-	BookIDB    string
-	BookA      dupMemberCardVM
-	BookB      dupMemberCardVM
-	IgnoredAt  string
+	BookIDA        string
+	BookIDB        string
+	BookA          dupMemberCardVM
+	BookB          dupMemberCardVM
+	ReasonCategory string
+	ReasonLabel    string
+	ReasonNote     string
+	IgnoredAt      string
+}
+
+type dupIgnoreModalVM struct {
+	GroupID           int64
+	LoserID           string
+	ActiveTier        string
+	Search            string
+	Page              int
+	TierLabel         string
+	ConfidencePct     int
+	DramatizedWarning string
+	PairCount         int
+	IsAllGroup        bool
+	TargetMember      *dupMemberCardVM
+	Members           []dupMemberCardVM
+	Presets           []store.IgnoredReasonPreset
 }
 
 type dupScanStatusVM struct {
@@ -223,6 +244,7 @@ func buildSingleDupMemberCardVM(b store.Book) dupMemberCardVM {
 		SizeDisplay:     formatBytes(b.FileSize),
 		RelativePath:    b.RelativePath,
 		HasCover:        b.HasCover == nil || *b.HasCover,
+		IsDramatized:    pipeline.IsDramatizedEdition(b),
 	}
 }
 
@@ -240,8 +262,10 @@ func buildDuplicateGroupCardVMs(groups []store.DuplicateGroup) []dupGroupCardVM 
 		maxAbsDelta := 0.0
 		hasAnyDurDelta := false
 		members := make([]dupMemberCardVM, 0, len(g.Members))
+		memberBooks := make([]store.Book, 0, len(g.Members))
 		for _, m := range g.Members {
 			b := m.Book
+			memberBooks = append(memberBooks, b)
 			card := buildSingleDupMemberCardVM(b)
 			card.IsRecommended = m.IsRecommended
 			card.DeltaDisplay = "baseline"
@@ -290,19 +314,25 @@ func buildDuplicateGroupCardVMs(groups []store.DuplicateGroup) []dupGroupCardVM 
 			}
 		}
 
+		dramWarning := ""
+		if pipeline.HasMixedDramatizedAndStandard(memberBooks) {
+			dramWarning = "DRAMATIZED / FULL CAST VS STANDARD"
+		}
+
 		out = append(out, dupGroupCardVM{
-			ID:              g.ID,
-			WinnerID:        winnerID,
-			TierLabel:       tierLabel,
-			TierClass:       tierClass,
-			MatchReason:     g.MatchReason,
-			ConfidencePct:   confPct,
-			ConfidenceClass: confidenceClass(g.Confidence),
-			MemberCount:     len(members),
-			RecommendReason: g.RecommendReason,
-			RuntimeNote:     runtimeNote,
-			RuntimeClass:    runtimeClass,
-			Members:         members,
+			ID:                g.ID,
+			WinnerID:          winnerID,
+			TierLabel:         tierLabel,
+			TierClass:         tierClass,
+			MatchReason:       g.MatchReason,
+			ConfidencePct:     confPct,
+			ConfidenceClass:   confidenceClass(g.Confidence),
+			MemberCount:       len(members),
+			RecommendReason:   g.RecommendReason,
+			RuntimeNote:       runtimeNote,
+			RuntimeClass:      runtimeClass,
+			DramatizedWarning: dramWarning,
+			Members:           members,
 		})
 	}
 	return out
@@ -346,11 +376,14 @@ func (s *Server) queryLibraryDuplicatesVM(ctx context.Context, tier, search stri
 		pairs := make([]dupIgnoredPairVM, 0, len(details))
 		for _, d := range details {
 			pairs = append(pairs, dupIgnoredPairVM{
-				BookIDA:   d.BookIDA,
-				BookIDB:   d.BookIDB,
-				BookA:     buildSingleDupMemberCardVM(d.BookA),
-				BookB:     buildSingleDupMemberCardVM(d.BookB),
-				IgnoredAt: d.CreatedAt.UTC().Format("2006-01-02 15:04 UTC"),
+				BookIDA:        d.BookIDA,
+				BookIDB:        d.BookIDB,
+				BookA:          buildSingleDupMemberCardVM(d.BookA),
+				BookB:          buildSingleDupMemberCardVM(d.BookB),
+				ReasonCategory: d.ReasonCategory,
+				ReasonLabel:    store.IgnoredReasonCategoryLabel(d.ReasonCategory),
+				ReasonNote:     d.ReasonNote,
+				IgnoredAt:      d.CreatedAt.UTC().Format("2006-01-02 15:04 UTC"),
 			})
 		}
 		vm.IgnoredPairs = pairs
@@ -602,9 +635,11 @@ func (s *Server) handleIgnoreDuplicateAPI(w http.ResponseWriter, r *http.Request
 		return
 	}
 	var payload struct {
-		LoserID string `json:"loser_id"`
-		BookIDA string `json:"book_id_a"`
-		BookIDB string `json:"book_id_b"`
+		LoserID        string `json:"loser_id"`
+		BookIDA        string `json:"book_id_a"`
+		BookIDB        string `json:"book_id_b"`
+		ReasonCategory string `json:"reason_category"`
+		ReasonNote     string `json:"reason_note"`
 	}
 	body, _ := io.ReadAll(io.LimitReader(r.Body, 1<<16))
 	if len(strings.TrimSpace(string(body))) > 0 {
@@ -617,26 +652,93 @@ func (s *Server) handleIgnoreDuplicateAPI(w http.ResponseWriter, r *http.Request
 	var added int
 	switch {
 	case strings.TrimSpace(payload.BookIDA) != "" && strings.TrimSpace(payload.BookIDB) != "":
-		if err := s.pipeline.IgnoreDuplicatePairDirect(r.Context(), groupID, payload.BookIDA, payload.BookIDB); err != nil {
+		if err := s.pipeline.IgnoreDuplicatePairWithRationale(r.Context(), groupID, payload.BookIDA, payload.BookIDB, payload.ReasonCategory, payload.ReasonNote); err != nil {
 			writeDuplicateDispositionError(w, err)
 			return
 		}
 		added = 1
 	case strings.TrimSpace(payload.LoserID) != "":
-		added, err = s.pipeline.IgnoreDuplicateMember(r.Context(), groupID, payload.LoserID)
+		added, err = s.pipeline.IgnoreDuplicateMemberWithRationale(r.Context(), groupID, payload.LoserID, payload.ReasonCategory, payload.ReasonNote)
 		if err != nil {
 			writeDuplicateDispositionError(w, err)
 			return
 		}
 	default:
-		added, err = s.pipeline.IgnoreDuplicateGroup(r.Context(), groupID)
+		added, err = s.pipeline.IgnoreDuplicateGroupWithRationale(r.Context(), groupID, payload.ReasonCategory, payload.ReasonNote)
 		if err != nil {
 			writeDuplicateDispositionError(w, err)
 			return
 		}
 	}
 	s.bus.Publish(jobs.Event{Type: jobs.EventBookUpdated})
-	writeJSON(w, http.StatusOK, map[string]any{"group_id": groupID, "ignored_pairs_added": added})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"group_id":            groupID,
+		"ignored_pairs_added": added,
+		"reason_category":     store.NormalizeIgnoredReasonCategory(payload.ReasonCategory),
+		"reason_note":         strings.TrimSpace(payload.ReasonNote),
+	})
+}
+
+func (s *Server) handleExportIgnoredDuplicatesAPI(w http.ResponseWriter, r *http.Request) {
+	records, err := s.store.ListIgnoredDuplicatePairsForExport(r.Context())
+	if err != nil {
+		writeAPIError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	type exportRow struct {
+		BookIDA        string          `json:"book_id_a"`
+		BookIDB        string          `json:"book_id_b"`
+		ReasonCategory string          `json:"reason_category"`
+		ReasonLabel    string          `json:"reason_label,omitempty"`
+		ReasonNote     string          `json:"reason_note"`
+		CreatedAt      string          `json:"created_at"`
+		Context        json.RawMessage `json:"context,omitempty"`
+	}
+
+	items := make([]exportRow, 0, len(records))
+	for _, rec := range records {
+		var rawCtx json.RawMessage
+		trimmed := strings.TrimSpace(rec.ContextJSON)
+		if trimmed != "" && json.Valid([]byte(trimmed)) {
+			rawCtx = json.RawMessage(trimmed)
+		}
+		items = append(items, exportRow{
+			BookIDA:        rec.BookIDA,
+			BookIDB:        rec.BookIDB,
+			ReasonCategory: rec.ReasonCategory,
+			ReasonLabel:    store.IgnoredReasonCategoryLabel(rec.ReasonCategory),
+			ReasonNote:     rec.ReasonNote,
+			CreatedAt:      rec.CreatedAt.UTC().Format(time.RFC3339),
+			Context:        rawCtx,
+		})
+	}
+
+	format := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("format")))
+	download := strings.TrimSpace(r.URL.Query().Get("download")) == "1"
+
+	if format == "json" {
+		if download {
+			w.Header().Set("Content-Disposition", `attachment; filename="forge-ignored-duplicates.json"`)
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"count":       len(items),
+			"exported_at": time.Now().UTC().Format(time.RFC3339),
+			"items":       items,
+		})
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/x-ndjson; charset=utf-8")
+	if download {
+		w.Header().Set("Content-Disposition", `attachment; filename="forge-ignored-duplicates.jsonl"`)
+	}
+	w.WriteHeader(http.StatusOK)
+	enc := json.NewEncoder(w)
+	enc.SetEscapeHTML(false)
+	for _, item := range items {
+		_ = enc.Encode(item)
+	}
 }
 
 func (s *Server) handleUnignoreDuplicateAPI(w http.ResponseWriter, r *http.Request) {
@@ -941,6 +1043,70 @@ func (s *Server) handleRecommendDuplicateUI(w http.ResponseWriter, r *http.Reque
 	s.writeDuplicatesListResponse(w, r.Context(), tier, q, page, false, "Updated Keep selection for duplicate group", false)
 }
 
+func (s *Server) handleIgnoreDuplicateModalUI(w http.ResponseWriter, r *http.Request) {
+	groupID, err := parsePathID(r, "id")
+	if err != nil {
+		s.renderNotice(w, true, err.Error())
+		return
+	}
+	loserID := strings.TrimSpace(r.URL.Query().Get("loser_id"))
+	tier := normalizeDuplicateTierFilter(r.URL.Query().Get("tier"))
+	q := strings.TrimSpace(r.URL.Query().Get("q"))
+	page := parsePageParam(r)
+
+	group, err := s.store.GetDuplicateGroup(r.Context(), groupID)
+	if err != nil {
+		s.renderNotice(w, true, "Duplicate group not found: "+err.Error())
+		return
+	}
+	if len(group.Members) < 2 {
+		s.renderNotice(w, true, "Duplicate group no longer has multiple copies")
+		return
+	}
+
+	tierLabel, _ := formatDuplicateTierBadge(group.MatchTier)
+	members := make([]dupMemberCardVM, 0, len(group.Members))
+	books := make([]store.Book, 0, len(group.Members))
+	var targetMember *dupMemberCardVM
+	for _, m := range group.Members {
+		books = append(books, m.Book)
+		card := buildSingleDupMemberCardVM(m.Book)
+		card.IsRecommended = m.IsRecommended
+		if loserID != "" && m.Book.ForgeID == loserID {
+			copyCard := card
+			targetMember = &copyCard
+		}
+		members = append(members, card)
+	}
+
+	pairCount := len(members) * (len(members) - 1) / 2
+	isAllGroup := loserID == "" && len(members) > 2
+	if loserID != "" {
+		pairCount = len(members) - 1
+	}
+
+	dramWarning := ""
+	if pipeline.HasMixedDramatizedAndStandard(books) {
+		dramWarning = "DRAMATIZED / FULL CAST VS STANDARD"
+	}
+
+	s.renderTemplate(w, "library_duplicate_ignore_modal", dupIgnoreModalVM{
+		GroupID:           group.ID,
+		LoserID:           loserID,
+		ActiveTier:        tier,
+		Search:            q,
+		Page:              page,
+		TierLabel:         tierLabel,
+		ConfidencePct:     int(math.Round(group.Confidence * 100.0)),
+		DramatizedWarning: dramWarning,
+		PairCount:         pairCount,
+		IsAllGroup:        isAllGroup,
+		TargetMember:      targetMember,
+		Members:           members,
+		Presets:           store.IgnoredReasonPresets(),
+	})
+}
+
 func (s *Server) handleIgnoreDuplicateUI(w http.ResponseWriter, r *http.Request) {
 	groupID, err := parsePathID(r, "id")
 	if err != nil {
@@ -949,24 +1115,40 @@ func (s *Server) handleIgnoreDuplicateUI(w http.ResponseWriter, r *http.Request)
 	}
 	_ = r.ParseForm()
 	loserID := strings.TrimSpace(r.FormValue("loser_id"))
+	reasonCategory := strings.TrimSpace(r.FormValue("reason_category"))
+	reasonNote := strings.TrimSpace(r.FormValue("reason_note"))
+	fromModal := strings.TrimSpace(r.FormValue("from_modal")) == "true"
 	tier := normalizeDuplicateTierFilter(r.FormValue("tier"))
 	q := strings.TrimSpace(r.FormValue("q"))
 	page, _ := strconv.Atoi(strings.TrimSpace(r.FormValue("page")))
+	if page < 1 {
+		page = 1
+	}
 
 	var added int
 	if loserID != "" {
-		added, err = s.pipeline.IgnoreDuplicateMember(r.Context(), groupID, loserID)
+		added, err = s.pipeline.IgnoreDuplicateMemberWithRationale(r.Context(), groupID, loserID, reasonCategory, reasonNote)
 	} else {
-		added, err = s.pipeline.IgnoreDuplicateGroup(r.Context(), groupID)
+		added, err = s.pipeline.IgnoreDuplicateGroupWithRationale(r.Context(), groupID, reasonCategory, reasonNote)
 	}
 	if err != nil {
+		if fromModal {
+			w.Header().Set("HX-Retarget", "#ignore-modal-error")
+			w.Header().Set("HX-Reswap", "innerHTML")
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			_, _ = fmt.Fprintf(w, `<div class="notice notice-err">Failed marking as Not Duplicates: %s</div>`, template.HTMLEscapeString(err.Error()))
+			return
+		}
 		s.writeDuplicatesListResponse(w, r.Context(), tier, q, page, true, "Failed marking as Not Duplicates: "+err.Error(), false)
 		return
 	}
 	s.bus.Publish(jobs.Event{Type: jobs.EventBookUpdated})
 
 	msg := fmt.Sprintf("Marked %d pair(s) as Not Duplicates (excluded from future scans)", added)
-	s.writeDuplicatesListResponse(w, r.Context(), tier, q, page, false, msg, false)
+	if label := store.IgnoredReasonCategoryLabel(reasonCategory); label != "" {
+		msg = fmt.Sprintf("Marked %d pair(s) as Not Duplicates - %s", added, label)
+	}
+	s.writeDuplicatesListResponse(w, r.Context(), tier, q, page, false, msg, fromModal)
 }
 
 func (s *Server) handleUnignoreDuplicateUI(w http.ResponseWriter, r *http.Request) {

@@ -36,12 +36,25 @@
       {{end}}
     </div>
   {{else}}
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;">
+      <span class="muted" style="font-size:11px;">Labeled pairs excluded from future duplicate scans (includes saved decision snapshots).</span>
+      <a class="btn btn-xs"
+         href="/api/duplicates/ignored/export?download=1"
+         download="forge-ignored-duplicates.jsonl"
+         title="Download ignored pairs and rationale snapshots as JSONL">Export JSONL</a>
+    </div>
     <div class="dup-groups-list">
       {{range .IgnoredPairs}}
       <section class="dup-group-card" data-ignored-pair="{{.BookIDA}}:{{.BookIDB}}">
         <header class="dup-group-head">
           <div class="dup-group-head-left">
             <span class="badge badge-subtle">Ignored Pair</span>
+            {{if .ReasonLabel}}
+              <span class="badge badge-pending" data-reason-category="{{.ReasonCategory}}">{{.ReasonLabel}}</span>
+            {{end}}
+            {{if .ReasonNote}}
+              <span class="dup-ignore-note" title="{{.ReasonNote}}">{{.ReasonNote}}</span>
+            {{end}}
             <span class="muted" style="font-size:11px;">Ignored {{.IgnoredAt}} · Skipped on future duplicate scans</span>
           </div>
           <div class="dup-group-head-right">
@@ -139,20 +152,19 @@
           {{if .RuntimeNote}}
             <span class="badge {{.RuntimeClass}}">{{.RuntimeNote}}</span>
           {{end}}
+          {{if .DramatizedWarning}}
+            <span class="badge badge-warn">{{.DramatizedWarning}}</span>
+          {{end}}
         </div>
         <div class="dup-group-head-right" style="display:flex;align-items:center;gap:8px;">
-          <form hx-post="/ui/library/duplicates/groups/{{.ID}}/ignore"
-                hx-target="#duplicates-groups-container"
-                hx-swap="innerHTML"
-                style="display:inline;">
-            <input type="hidden" name="tier" value="{{$activeTier}}">
-            <input type="hidden" name="q" value="{{$search}}">
-            <button type="submit"
-                    class="btn btn-xs"
-                    title="Mark {{if gt .MemberCount 2}}all pairs in this group{{else}}this pair{{end}} as Not Duplicates and exclude from future scans">
-              {{if gt .MemberCount 2}}All Not Duplicates{{else}}Not Duplicates{{end}}
-            </button>
-          </form>
+          <button type="button"
+                  class="btn btn-xs"
+                  hx-get="/ui/library/duplicates/groups/{{.ID}}/ignore-modal?tier={{$activeTier}}&amp;q={{urlquery $search}}"
+                  hx-target="#modal-root"
+                  hx-swap="innerHTML"
+                  title="Mark {{if gt .MemberCount 2}}all pairs in this group{{else}}this pair{{end}} as Not Duplicates and exclude from future scans">
+            {{if gt .MemberCount 2}}All Not Duplicates{{else}}Not Duplicates{{end}}
+          </button>
           <span class="muted" style="font-size:11px;">Group #{{.ID}}</span>
         </div>
       </header>
@@ -179,6 +191,9 @@
                 <strong class="dup-member-title" title="{{.Title}}">{{.Title}}</strong>
                 {{if .IsRecommended}}
                   <span class="badge badge-shelved" title="{{.RecommendReason}}">★ Recommended Keep</span>
+                {{end}}
+                {{if .IsDramatized}}
+                  <span class="badge badge-pending">Dramatized / Full Cast</span>
                 {{end}}
               </div>
               <div class="dup-member-meta">
@@ -267,17 +282,12 @@
               </form>
 
               {{if gt $group.MemberCount 2}}
-                <form hx-post="/ui/library/duplicates/groups/{{$group.ID}}/ignore"
-                      hx-target="#duplicates-groups-container"
-                      hx-swap="innerHTML"
-                      style="display:inline;">
-                  <input type="hidden" name="loser_id" value="{{.ForgeID}}">
-                  <input type="hidden" name="tier" value="{{$activeTier}}">
-                  <input type="hidden" name="q" value="{{$search}}">
-                  <button type="submit"
-                          class="btn btn-xs"
-                          title="Mark only this copy as Not Duplicate of the remaining copies in this group">Not Duplicate</button>
-                </form>
+                <button type="button"
+                        class="btn btn-xs"
+                        hx-get="/ui/library/duplicates/groups/{{$group.ID}}/ignore-modal?loser_id={{.ForgeID}}&amp;tier={{$activeTier}}&amp;q={{urlquery $search}}"
+                        hx-target="#modal-root"
+                        hx-swap="innerHTML"
+                        title="Mark only this copy as Not Duplicate of the remaining copies in this group">Not Duplicate</button>
               {{end}}
             {{end}}
           </div>

@@ -14,7 +14,7 @@ import (
 // whether their compiled binary and running server have the latest code.
 var (
 	Release   = "0.2"
-	Build     = "38"
+	Build     = "39"
 	Commit    = ""
 	BuildTime = ""
 )

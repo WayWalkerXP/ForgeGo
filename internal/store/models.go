@@ -1,6 +1,9 @@
 package store
 
-import "time"
+import (
+	"strings"
+	"time"
+)
 
 // Disposition represents the workflow state of a book in SQLite.
 type Disposition string
@@ -403,11 +406,134 @@ type DuplicateCounts struct {
 	LastUpdatedAt *time.Time `json:"last_updated_at,omitempty"`
 }
 
-// IgnoredDuplicatePairDetail pairs an ignored book pair with full Book metadata for UI display.
+// Preset rationale categories for marking a candidate pair/group as "Not Duplicates".
+const (
+	IgnoredReasonDifferentSeriesBook  = "different_series_book"
+	IgnoredReasonDramatizedVsStandard = "dramatized_vs_standard"
+	IgnoredReasonDifferentNarrator    = "different_narrator"
+	IgnoredReasonAbridgedVsUnabridged = "abridged_vs_unabridged"
+	IgnoredReasonOmnibusVsSingle      = "omnibus_vs_single"
+	IgnoredReasonSpinoffOrEdition     = "spinoff_or_edition"
+	IgnoredReasonOther                = "other"
+)
+
+// IgnoredReasonPreset describes one preset chip in the "Not Duplicates" rationale dialog.
+type IgnoredReasonPreset struct {
+	Key   string `json:"key"`
+	Label string `json:"label"`
+}
+
+// IgnoredReasonPresets returns the ordered list of one-click preset rationale chips.
+func IgnoredReasonPresets() []IgnoredReasonPreset {
+	return []IgnoredReasonPreset{
+		{Key: IgnoredReasonDifferentSeriesBook, Label: "Different Book in Series"},
+		{Key: IgnoredReasonDramatizedVsStandard, Label: "Dramatized / Full Cast vs. Standard"},
+		{Key: IgnoredReasonDifferentNarrator, Label: "Different Narrator"},
+		{Key: IgnoredReasonAbridgedVsUnabridged, Label: "Abridged vs. Unabridged"},
+		{Key: IgnoredReasonOmnibusVsSingle, Label: "Omnibus vs. Single"},
+		{Key: IgnoredReasonSpinoffOrEdition, Label: "Spin-off / Different Edition"},
+		{Key: IgnoredReasonOther, Label: "Other"},
+	}
+}
+
+// NormalizeIgnoredReasonCategory maps either a canonical slug or a preset human label
+// (case-insensitively) to its canonical slug. Unknown non-empty strings are trimmed
+// and clamped to 120 runes; empty strings return "".
+func NormalizeIgnoredReasonCategory(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	lower := strings.ToLower(s)
+	for _, p := range IgnoredReasonPresets() {
+		if lower == p.Key || lower == strings.ToLower(p.Label) {
+			return p.Key
+		}
+	}
+	runes := []rune(s)
+	if len(runes) > 120 {
+		return string(runes[:120])
+	}
+	return s
+}
+
+// IgnoredReasonCategoryLabel returns the display label for a stored reason_category slug.
+func IgnoredReasonCategoryLabel(cat string) string {
+	s := strings.TrimSpace(cat)
+	if s == "" {
+		return ""
+	}
+	lower := strings.ToLower(s)
+	for _, p := range IgnoredReasonPresets() {
+		if lower == p.Key || lower == strings.ToLower(p.Label) {
+			return p.Label
+		}
+	}
+	return s
+}
+
+// IgnoredPairBookSnapshot captures one book's scanner-visible attributes at decision time.
+type IgnoredPairBookSnapshot struct {
+	ForgeID        string  `json:"forge_id"`
+	Title          string  `json:"title"`
+	Subtitle       string  `json:"subtitle,omitempty"`
+	Author         string  `json:"author"`
+	Narrator       string  `json:"narrator,omitempty"`
+	Series         string  `json:"series,omitempty"`
+	SeriesSequence string  `json:"series_sequence,omitempty"`
+	AudibleASIN    string  `json:"audible_asin,omitempty"`
+	Format         string  `json:"format"`
+	BitrateKbps    int     `json:"bitrate_kbps"`
+	Channels       int     `json:"channels,omitempty"`
+	DurationSec    float64 `json:"duration_sec"`
+	FileSize       int64   `json:"file_size,omitempty"`
+	FilePath       string  `json:"file_path"`
+	IsDramatized   bool    `json:"is_dramatized,omitempty"`
+}
+
+// IgnoredPairContextSnapshot captures the immutable scanner decision context stored in
+// duplicate_ignored_pairs.context_json for later prompt tuning / AI evaluation.
+type IgnoredPairContextSnapshot struct {
+	GroupID          int64                   `json:"group_id,omitempty"`
+	MatchTier        DuplicateMatchTier      `json:"match_tier"`
+	MatchReason      string                  `json:"match_reason,omitempty"`
+	Confidence       float64                 `json:"confidence"`
+	DurationDeltaPct float64                 `json:"duration_delta_pct"`
+	DramatizedMix    bool                    `json:"dramatized_vs_standard,omitempty"`
+	CapturedAt       string                  `json:"captured_at"`
+	BookA            IgnoredPairBookSnapshot `json:"book_a"`
+	BookB            IgnoredPairBookSnapshot `json:"book_b"`
+}
+
+// IgnoredDuplicatePairInput specifies a pair to persist in duplicate_ignored_pairs
+// along with optional user rationale and immutable scanner context JSON.
+type IgnoredDuplicatePairInput struct {
+	BookIDA        string
+	BookIDB        string
+	ReasonCategory string
+	ReasonNote     string
+	ContextJSON    string
+}
+
+// IgnoredDuplicatePairRecord represents one raw row from duplicate_ignored_pairs
+// for dataset export (JSONL / JSON).
+type IgnoredDuplicatePairRecord struct {
+	BookIDA        string    `json:"book_id_a"`
+	BookIDB        string    `json:"book_id_b"`
+	ReasonCategory string    `json:"reason_category"`
+	ReasonNote     string    `json:"reason_note"`
+	ContextJSON    string    `json:"context_json"`
+	CreatedAt      time.Time `json:"created_at"`
+}
+
+// IgnoredDuplicatePairDetail pairs an ignored book pair with full Book metadata and rationale for UI display.
 type IgnoredDuplicatePairDetail struct {
-	BookIDA   string    `json:"book_id_a"`
-	BookIDB   string    `json:"book_id_b"`
-	BookA     Book      `json:"book_a"`
-	BookB     Book      `json:"book_b"`
-	CreatedAt time.Time `json:"created_at"`
+	BookIDA        string    `json:"book_id_a"`
+	BookIDB        string    `json:"book_id_b"`
+	BookA          Book      `json:"book_a"`
+	BookB          Book      `json:"book_b"`
+	ReasonCategory string    `json:"reason_category"`
+	ReasonNote     string    `json:"reason_note"`
+	ContextJSON    string    `json:"context_json,omitempty"`
+	CreatedAt      time.Time `json:"created_at"`
 }

@@ -27,16 +27,37 @@ func CanonicalBookPair(idA, idB string) (string, string, error) {
 
 // AddIgnoredDuplicatePair persists an ignored duplicate pair (ordered book_id_a < book_id_b).
 func (s *Store) AddIgnoredDuplicatePair(ctx context.Context, idA, idB string) error {
-	a, b, err := CanonicalBookPair(idA, idB)
+	return s.AddIgnoredDuplicatePairWithRationale(ctx, IgnoredDuplicatePairInput{
+		BookIDA: idA,
+		BookIDB: idB,
+	})
+}
+
+// AddIgnoredDuplicatePairWithRationale persists an ignored duplicate pair along with
+// optional rationale category/note and an immutable scanner context_json snapshot.
+func (s *Store) AddIgnoredDuplicatePairWithRationale(ctx context.Context, in IgnoredDuplicatePairInput) error {
+	a, b, err := CanonicalBookPair(in.BookIDA, in.BookIDB)
 	if err != nil {
 		return err
 	}
 	now := formatTime(time.Now().UTC())
+	cat := NormalizeIgnoredReasonCategory(in.ReasonCategory)
+	note := strings.TrimSpace(in.ReasonNote)
+	if runes := []rune(note); len(runes) > 1000 {
+		note = string(runes[:1000])
+	}
+	ctxJSON := strings.TrimSpace(in.ContextJSON)
+
 	if _, err := s.writeDB.ExecContext(
 		ctx,
-		`INSERT OR IGNORE INTO duplicate_ignored_pairs (book_id_a, book_id_b, created_at)
-		VALUES (?, ?, ?)`,
-		a, b, now,
+		`INSERT INTO duplicate_ignored_pairs
+			(book_id_a, book_id_b, created_at, reason_category, reason_note, context_json)
+		VALUES (?, ?, ?, ?, ?, ?)
+		ON CONFLICT(book_id_a, book_id_b) DO UPDATE SET
+			reason_category = CASE WHEN excluded.reason_category != '' THEN excluded.reason_category ELSE duplicate_ignored_pairs.reason_category END,
+			reason_note     = CASE WHEN excluded.reason_note != '' THEN excluded.reason_note ELSE duplicate_ignored_pairs.reason_note END,
+			context_json    = CASE WHEN duplicate_ignored_pairs.context_json = '' OR duplicate_ignored_pairs.context_json = '{}' THEN excluded.context_json ELSE duplicate_ignored_pairs.context_json END`,
+		a, b, now, cat, note, ctxJSON,
 	); err != nil {
 		return fmt.Errorf("adding ignored duplicate pair (%q, %q): %w", a, b, mapWriteError(err))
 	}
@@ -818,10 +839,12 @@ func (s *Store) ListIgnoredDuplicatePairDetails(ctx context.Context, search stri
 		where = append(where, `(
 			ba.author LIKE ? OR ba.title LIKE ? OR ba.series LIKE ? OR ba.narrator LIKE ? OR ba.audible_asin LIKE ? OR ba.relative_path LIKE ? OR ba.forge_id LIKE ?
 			OR bb.author LIKE ? OR bb.title LIKE ? OR bb.series LIKE ? OR bb.narrator LIKE ? OR bb.audible_asin LIKE ? OR bb.relative_path LIKE ? OR bb.forge_id LIKE ?
+			OR p.reason_category LIKE ? OR p.reason_note LIKE ?
 		)`)
 		args = append(args,
 			pattern, pattern, pattern, pattern, pattern, pattern, idPattern,
 			pattern, pattern, pattern, pattern, pattern, pattern, idPattern,
+			pattern, pattern,
 		)
 	}
 
@@ -842,7 +865,7 @@ WHERE ` + whereSQL
 	}
 
 	query := `
-SELECT p.book_id_a, p.book_id_b, p.created_at
+SELECT p.book_id_a, p.book_id_b, p.reason_category, p.reason_note, p.context_json, p.created_at
 FROM duplicate_ignored_pairs p
 JOIN books ba ON ba.forge_id = p.book_id_a
 JOIN books bb ON bb.forge_id = p.book_id_b
@@ -866,21 +889,34 @@ ORDER BY p.created_at DESC, p.book_id_a ASC, p.book_id_b ASC`
 	defer rows.Close()
 
 	type rawPair struct {
-		idA, idB string
-		created  time.Time
+		idA, idB       string
+		reasonCategory string
+		reasonNote     string
+		contextJSON    string
+		created        time.Time
 	}
 	var pairs []rawPair
 	bookIDSet := make(map[string]struct{})
 	for rows.Next() {
 		var (
-			idA, idB   string
-			createdRaw string
+			idA, idB       string
+			reasonCategory string
+			reasonNote     string
+			contextJSON    string
+			createdRaw     string
 		)
-		if err := rows.Scan(&idA, &idB, &createdRaw); err != nil {
+		if err := rows.Scan(&idA, &idB, &reasonCategory, &reasonNote, &contextJSON, &createdRaw); err != nil {
 			return nil, 0, fmt.Errorf("scanning ignored pair: %w", err)
 		}
 		ts, _ := parseTime(createdRaw)
-		pairs = append(pairs, rawPair{idA: idA, idB: idB, created: ts})
+		pairs = append(pairs, rawPair{
+			idA:            idA,
+			idB:            idB,
+			reasonCategory: reasonCategory,
+			reasonNote:     reasonNote,
+			contextJSON:    contextJSON,
+			created:        ts,
+		})
 		bookIDSet[idA] = struct{}{}
 		bookIDSet[idB] = struct{}{}
 	}
@@ -912,12 +948,52 @@ ORDER BY p.created_at DESC, p.book_id_a ASC, p.book_id_b ASC`
 			continue
 		}
 		out = append(out, IgnoredDuplicatePairDetail{
-			BookIDA:   pr.idA,
-			BookIDB:   pr.idB,
-			BookA:     ba,
-			BookB:     bb,
-			CreatedAt: pr.created,
+			BookIDA:        pr.idA,
+			BookIDB:        pr.idB,
+			BookA:          ba,
+			BookB:          bb,
+			ReasonCategory: pr.reasonCategory,
+			ReasonNote:     pr.reasonNote,
+			ContextJSON:    pr.contextJSON,
+			CreatedAt:      pr.created,
 		})
 	}
 	return out, total, nil
+}
+
+// ListIgnoredDuplicatePairsForExport returns all persisted ignored duplicate pairs with
+// rationale metadata and immutable scanner context snapshots in deterministic chronological order.
+func (s *Store) ListIgnoredDuplicatePairsForExport(ctx context.Context) ([]IgnoredDuplicatePairRecord, error) {
+	rows, err := s.readDB.QueryContext(ctx, `
+		SELECT book_id_a, book_id_b, reason_category, reason_note, context_json, created_at
+		FROM duplicate_ignored_pairs
+		ORDER BY created_at ASC, book_id_a ASC, book_id_b ASC`)
+	if err != nil {
+		return nil, fmt.Errorf("exporting ignored duplicate pairs: %w", err)
+	}
+	defer rows.Close()
+
+	out := make([]IgnoredDuplicatePairRecord, 0)
+	for rows.Next() {
+		var (
+			rec        IgnoredDuplicatePairRecord
+			createdRaw string
+		)
+		if err := rows.Scan(
+			&rec.BookIDA,
+			&rec.BookIDB,
+			&rec.ReasonCategory,
+			&rec.ReasonNote,
+			&rec.ContextJSON,
+			&createdRaw,
+		); err != nil {
+			return nil, fmt.Errorf("scanning exported ignored pair: %w", err)
+		}
+		rec.CreatedAt, _ = parseTime(createdRaw)
+		out = append(out, rec)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterating exported ignored pairs: %w", err)
+	}
+	return out, nil
 }

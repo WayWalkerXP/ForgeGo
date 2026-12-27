@@ -381,3 +381,233 @@ func TestStage4A_RecommendedKeepStrictPriority(t *testing.T) {
 		t.Errorf("BuildRecommendReason = %q, expected M4B and bitrate explanation", reason)
 	}
 }
+
+func TestStage4C_LightNovelMegaGroupRegressionAndTrueDuplicatePreservation(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name         string
+		sharedSeries string
+	}{
+		{name: "blank series metadata", sharedSeries: ""},
+		{name: "shared franchise series metadata", sharedSeries: "Mushoku Tensei"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			p, st, _ := setupHealthPipeline(t)
+
+			distinctBooks := []store.Book{
+				{Author: "Rifujin na Magonote", Title: "Mushoku Tensei: Jobless Reincarnation, Vol. 1", Series: tc.sharedSeries, Format: "m4b", BitrateKbps: 128, DurationSec: 28000, ChapterCount: intPtr(14)},
+				{Author: "Rifujin na Magonote", Title: "Mushoku Tensei: Jobless Reincarnation, Vol. 2", Series: tc.sharedSeries, Format: "m4b", BitrateKbps: 128, DurationSec: 28100, ChapterCount: intPtr(14)},
+				{Author: "Rifujin na Magonote", Title: "Mushoku Tensei: Jobless Reincarnation, Vol. 4", Series: tc.sharedSeries, Format: "m4b", BitrateKbps: 128, DurationSec: 28200, ChapterCount: intPtr(14)},
+				{Author: "Rifujin na Magonote", Title: "Mushoku Tensei: Jobless Reincarnation, Vol. 21", Series: tc.sharedSeries, Format: "m4b", BitrateKbps: 128, DurationSec: 28300, ChapterCount: intPtr(14)},
+				{Author: "Rifujin na Magonote", Title: "Mushoku Tensei: Redundant Reincarnation, Vol. 1", Series: tc.sharedSeries, Format: "m4b", BitrateKbps: 128, DurationSec: 28050, ChapterCount: intPtr(10)},
+				{Author: "Rifujin na Magonote", Title: "Mushoku Tensei: Redundant Reincarnation, Vol. 2", Series: tc.sharedSeries, Format: "m4b", BitrateKbps: 128, DurationSec: 28060, ChapterCount: intPtr(10)},
+				{Author: "Rifujin na Magonote", Title: "Mushoku Tensei: Redundant Reincarnation, Vol. 3", Series: tc.sharedSeries, Format: "m4b", BitrateKbps: 128, DurationSec: 28070, ChapterCount: intPtr(10)},
+				{Author: "Rifujin na Magonote", Title: "Mushoku Tensei: Jobless Reincarnation: Recollections", Series: tc.sharedSeries, Format: "m4b", BitrateKbps: 128, DurationSec: 28020, ChapterCount: intPtr(12)},
+				{Author: "Rifujin na Magonote", Title: "Mushoku Tensei", Series: tc.sharedSeries, Format: "m4b", BitrateKbps: 128, DurationSec: 28010, ChapterCount: intPtr(12)},
+			}
+			var vol1ID string
+			for idx, b := range distinctBooks {
+				id := seedShelvedBook(t, st, b)
+				if idx == 0 {
+					vol1ID = id
+				}
+			}
+
+			// Step 1: With 1 copy of each distinct volume/spin-off/bare title, ZERO duplicate groups must form.
+			sum1, err := p.ScanLibraryDuplicates(ctx, nil)
+			if err != nil {
+				t.Fatalf("ScanLibraryDuplicates (distinct): %v", err)
+			}
+			if sum1.TotalGroups != 0 {
+				groups, _, _ := st.ListDuplicateGroups(ctx, store.DuplicateGroupFilter{})
+				t.Fatalf("expected 0 false groups across Mushoku Tensei catalog, got %d groups: %+v", sum1.TotalGroups, groups)
+			}
+
+			// Step 2: Add one genuine MP3 duplicate of Jobless Reincarnation, Vol. 1 -> ONLY those 2 copies group!
+			vol1DupID := seedShelvedBook(t, st, store.Book{
+				Author:      "Rifujin na Magonote",
+				Title:       "Mushoku Tensei: Jobless Reincarnation, Vol. 1 (Unabridged)",
+				Series:      tc.sharedSeries,
+				Format:      "mp3",
+				BitrateKbps: 64,
+				DurationSec: 28040,
+			})
+
+			sum2, err := p.ScanLibraryDuplicates(ctx, nil)
+			if err != nil {
+				t.Fatalf("ScanLibraryDuplicates (with true dup): %v", err)
+			}
+			if sum2.TotalGroups != 1 {
+				t.Fatalf("expected exactly 1 duplicate group (Vol. 1 M4B + MP3), got %+v", sum2)
+			}
+			groups, _, _ := st.ListDuplicateGroups(ctx, store.DuplicateGroupFilter{})
+			if len(groups) != 1 || len(groups[0].Members) != 2 {
+				t.Fatalf("expected group of size 2, got %+v", groups)
+			}
+			seen := map[string]bool{
+				groups[0].Members[0].Book.ForgeID: true,
+				groups[0].Members[1].Book.ForgeID: true,
+			}
+			if !seen[vol1ID] || !seen[vol1DupID] {
+				t.Errorf("group members = %v, want {%s, %s}", seen, vol1ID, vol1DupID)
+			}
+		})
+	}
+}
+
+func TestStage4C_FuzzyGuardrailsTableDriven(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name        string
+		bookA       store.Book
+		bookB       store.Book
+		wantMatched bool
+	}{
+		{
+			name:        "veto conflicting Part 1 vs Part 2",
+			bookA:       store.Book{Author: "Frank Herbert", Title: "Dune, Part 1", Format: "m4b", DurationSec: 25000},
+			bookB:       store.Book{Author: "Frank Herbert", Title: "Dune, Part 2", Format: "m4b", DurationSec: 25100},
+			wantMatched: false,
+		},
+		{
+			name:        "veto conflicting Part 1 vs Part 2 inside same volume",
+			bookA:       store.Book{Author: "Miya Kazuki", Title: "Ascendance of a Bookworm: Part 1 Volume 2", Format: "m4b", DurationSec: 30000},
+			bookB:       store.Book{Author: "Miya Kazuki", Title: "Ascendance of a Bookworm: Part 2 Volume 2", Format: "m4b", DurationSec: 30050},
+			wantMatched: false,
+		},
+		{
+			name:        "veto standalone trailing sequel numbers 2 vs 3",
+			bookA:       store.Book{Author: "Shirtaloon", Title: "He Who Fights with Monsters 2", Format: "m4b", DurationSec: 65000},
+			bookB:       store.Book{Author: "Shirtaloon", Title: "He Who Fights with Monsters 3", Format: "m4b", DurationSec: 65100},
+			wantMatched: false,
+		},
+		{
+			name:        "veto bare title vs trailing sequel 2",
+			bookA:       store.Book{Author: "Shirtaloon", Title: "He Who Fights with Monsters", Format: "m4b", DurationSec: 65000},
+			bookB:       store.Book{Author: "Shirtaloon", Title: "He Who Fights with Monsters 2", Format: "m4b", DurationSec: 65100},
+			wantMatched: false,
+		},
+		{
+			name:        "veto distinct substantive subtitles on same volume",
+			bookA:       store.Book{Author: "Rifujin na Magonote", Title: "Mushoku Tensei: Jobless Reincarnation, Vol. 1", Format: "m4b", DurationSec: 28000},
+			bookB:       store.Book{Author: "Rifujin na Magonote", Title: "Mushoku Tensei: Redundant Reincarnation, Vol. 1", Format: "m4b", DurationSec: 28050},
+			wantMatched: false,
+		},
+		{
+			name:        "true duplicate MP3 vs M4B still matches",
+			bookA:       store.Book{Author: "Andy Weir", Title: "The Martian", Format: "m4b", BitrateKbps: 128, DurationSec: 39000, ChapterCount: intPtr(26)},
+			bookB:       store.Book{Author: "Andy Weir", Title: "The Martian", Format: "mp3", BitrateKbps: 192, DurationSec: 39050, TrackCount: intPtr(12)},
+			wantMatched: true,
+		},
+		{
+			name:        "true duplicate Title vs Title (Unabridged) still matches",
+			bookA:       store.Book{Author: "Neal Stephenson", Title: "Snow Crash", Format: "m4b", BitrateKbps: 128, DurationSec: 61200},
+			bookB:       store.Book{Author: "Neal Stephenson", Title: "Snow Crash (Unabridged)", Format: "m4b", BitrateKbps: 64, DurationSec: 61300},
+			wantMatched: true,
+		},
+		{
+			name:        "true duplicate Title vs Title: A Novel still matches",
+			bookA:       store.Book{Author: "Blake Crouch", Title: "Dark Matter", Format: "m4b", BitrateKbps: 128, DurationSec: 36000},
+			bookB:       store.Book{Author: "Blake Crouch", Title: "Dark Matter: A Novel", Format: "m4b", BitrateKbps: 64, DurationSec: 36050},
+			wantMatched: true,
+		},
+		{
+			name:        "true duplicate standalone Title vs colon subtitle (no volume) still matches",
+			bookA:       store.Book{Author: "Yuval Noah Harari", Title: "Sapiens", Format: "m4b", BitrateKbps: 128, DurationSec: 54600},
+			bookB:       store.Book{Author: "Yuval Noah Harari", Title: "Sapiens: A Brief History of Humankind", Format: "m4b", BitrateKbps: 64, DurationSec: 54700},
+			wantMatched: true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			p, st, _ := setupHealthPipeline(t)
+
+			seedShelvedBook(t, st, tc.bookA)
+			seedShelvedBook(t, st, tc.bookB)
+
+			sum, err := p.ScanLibraryDuplicates(ctx, nil)
+			if err != nil {
+				t.Fatalf("ScanLibraryDuplicates: %v", err)
+			}
+			gotMatched := sum.TotalGroups > 0
+			if gotMatched != tc.wantMatched {
+				t.Fatalf("matched = %v (groups=%d), want %v", gotMatched, sum.TotalGroups, tc.wantMatched)
+			}
+		})
+	}
+}
+
+func TestStage4C_DramatizedAndFullCastEditionDetection(t *testing.T) {
+	t.Parallel()
+
+	detectCases := []struct {
+		name string
+		book store.Book
+		want bool
+	}{
+		{name: "title dramatized adaptation", book: store.Book{Title: "Elantris (Dramatized Adaptation)"}, want: true},
+		{name: "title GraphicAudio", book: store.Book{Title: "Mistborn [GraphicAudio]"}, want: true},
+		{name: "subtitle Graphic Audio", book: store.Book{Title: "Mistborn", Subtitle: "Graphic Audio Edition"}, want: true},
+		{name: "narrator Full Cast", book: store.Book{Title: "World War Z", Narrator: "Max Brooks, Full Cast"}, want: true},
+		{name: "narrator Soundbooth Theater", book: store.Book{Title: "Dungeon Crawler Carl", Narrator: "Jeff Hays, Soundbooth Theater"}, want: true},
+		{name: "subtitle Radio Drama", book: store.Book{Title: "The Hobbit", Subtitle: "BBC Radio Drama"}, want: true},
+		{name: "standard narration", book: store.Book{Title: "Mistborn", Narrator: "Michael Kramer"}, want: false},
+		{name: "negative word-boundary Outcast", book: store.Book{Title: "The Outcast", Narrator: "Tim Gerard Reynolds"}, want: false},
+		{name: "negative word-boundary Broadcast", book: store.Book{Title: "Broadcast Signals", Narrator: "Ray Porter"}, want: false},
+	}
+
+	for _, tc := range detectCases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := pipeline.IsDramatizedEdition(tc.book); got != tc.want {
+				t.Errorf("IsDramatizedEdition(%+v) = %v, want %v", tc.book, got, tc.want)
+			}
+		})
+	}
+
+	// Verify ScanLibraryDuplicates matches a standard copy with a dramatized edition and flags the mixed group.
+	ctx := context.Background()
+	p, st, _ := setupHealthPipeline(t)
+	seedShelvedBook(t, st, store.Book{
+		Author:       "Brandon Sanderson",
+		Title:        "Elantris",
+		Narrator:     "Jack Garrett",
+		Format:       "m4b",
+		BitrateKbps:  128,
+		DurationSec:  102000,
+		ChapterCount: intPtr(60),
+	})
+	seedShelvedBook(t, st, store.Book{
+		Author:       "Brandon Sanderson",
+		Title:        "Elantris (Dramatized Adaptation)",
+		Narrator:     "GraphicAudio Full Cast",
+		Format:       "m4b",
+		BitrateKbps:  64,
+		DurationSec:  75000,
+		ChapterCount: intPtr(30),
+	})
+
+	sum, err := p.ScanLibraryDuplicates(ctx, nil)
+	if err != nil || sum.TotalGroups != 1 {
+		t.Fatalf("ScanLibraryDuplicates(dramatized): summary=%+v err=%v", sum, err)
+	}
+	groups, _, _ := st.ListDuplicateGroups(ctx, store.DuplicateGroupFilter{})
+	if len(groups) != 1 {
+		t.Fatalf("expected 1 group, got %d", len(groups))
+	}
+	if !strings.Contains(strings.ToLower(groups[0].MatchReason), "dramatized") {
+		t.Errorf("expected MatchReason to note dramatized mix, got %q", groups[0].MatchReason)
+	}
+	books := []store.Book{groups[0].Members[0].Book, groups[0].Members[1].Book}
+	if !pipeline.HasMixedDramatizedAndStandard(books) {
+		t.Errorf("expected HasMixedDramatizedAndStandard = true")
+	}
+}
