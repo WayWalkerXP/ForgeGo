@@ -13,7 +13,7 @@
   </td>
   <td class="col-author" title="{{.Author}}">{{.Author}}</td>
   <td class="col-title" title="{{if .DriftHint}}{{.Title}} — {{.DriftHint}}{{else}}{{.Title}}{{end}}">
-    {{.Title}}{{if .DriftHint}} <span class="badge badge-pending" title="{{.DriftHint}}">drift</span>{{end}}
+    {{.Title}}{{range .HealthBadges}} <span class="badge {{.Class}}" title="{{.Tooltip}}">{{.Label}}</span>{{end}}
   </td>
   <td class="col-series" title="{{.SeriesDisplay}}">{{.SeriesDisplay}}</td>
   <td class="col-fmt">{{.Format}}</td>

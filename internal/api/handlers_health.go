@@ -62,6 +62,8 @@ func normalizeHealthIssue(raw string) string {
 		return store.HealthIssueUnchapteredM4B
 	case store.HealthIssueMissingNarrator:
 		return store.HealthIssueMissingNarrator
+	case store.HealthIssueMissingSeries:
+		return store.HealthIssueMissingSeries
 	case store.HealthIssueSparseMetadata:
 		return store.HealthIssueSparseMetadata
 	case store.HealthIssuePathDrift:
@@ -120,10 +122,17 @@ func buildHealthChips(summary pipeline.LibraryHealthSummary, activeIssue string)
 			Active:  activeIssue == store.HealthIssueMissingNarrator,
 		},
 		{
+			Key:     store.HealthIssueMissingSeries,
+			Label:   "Missing Series",
+			Count:   summary.MissingSeries,
+			Tooltip: "Shelved books with no series tag (standalone or untagged) or missing series #",
+			Active:  activeIssue == store.HealthIssueMissingSeries,
+		},
+		{
 			Key:     store.HealthIssueSparseMetadata,
-			Label:   "Missing Series / Sparse",
+			Label:   "Sparse Metadata",
 			Count:   summary.SparseMetadata,
-			Tooltip: "Shelved books missing series, series #, ASIN, year, author, or title",
+			Tooltip: "Shelved books missing ASIN, release year, author, title, or series # (when series is set)",
 			Active:  activeIssue == store.HealthIssueSparseMetadata,
 		},
 		{
@@ -160,7 +169,7 @@ func (s *Server) queryHealthRows(
 	}
 
 	matchedCount, _ := s.store.CountBooks(ctx, filter)
-	filtered := strings.TrimSpace(search) != "" || issue != store.HealthIssueAny
+	filtered := strings.TrimSpace(search) != "" || issue != store.HealthIssueAny || matchedCount != summary.TotalShelved
 	pager, offset := buildPagerVM(requestedPage, defaultTablePageSize, matchedCount, summary.TotalShelved, filtered, "book", "books", "")
 
 	filter.Limit = defaultTablePageSize
@@ -175,15 +184,58 @@ func (s *Server) queryHealthRows(
 	for _, b := range books {
 		_, hasPending := pendingMap[b.ForgeID]
 		row := buildBookRowVM(b, string(b.Disposition), hasPending, true)
-		if issue == store.HealthIssuePathDrift {
-			stored, canon, drifted := s.pipeline.BookHasPathDrift(b)
-			if drifted && canon != "" {
-				row.DriftHint = fmt.Sprintf("Stored: %s -> Canonical: %s", stored, canon)
-			}
+		stored, canon, drifted := s.pipeline.BookHasPathDrift(b)
+		if drifted && canon != "" {
+			row.DriftHint = fmt.Sprintf("Stored: %s -> Canonical: %s", stored, canon)
 		}
+		row.HealthBadges = buildHealthRowBadges(b, stored, canon, drifted)
 		rows = append(rows, row)
 	}
 	return rows, pager
+}
+
+func buildHealthRowBadges(b store.Book, storedRel, canonRel string, drifted bool) []healthBadgeVM {
+	badges := make([]healthBadgeVM, 0, 4)
+	if strings.TrimSpace(b.Author) == "" {
+		badges = append(badges, healthBadgeVM{Label: "no author", Class: "badge-failed", Tooltip: "Author tag is blank"})
+	}
+	if strings.TrimSpace(b.Title) == "" {
+		badges = append(badges, healthBadgeVM{Label: "no title", Class: "badge-failed", Tooltip: "Title tag is blank"})
+	}
+	if b.HasCover != nil && !*b.HasCover {
+		badges = append(badges, healthBadgeVM{Label: "no cover", Class: "badge-warn", Tooltip: "No embedded or folder cover art"})
+	}
+	fmtLower := strings.ToLower(strings.TrimSpace(b.Format))
+	if fmtLower != "m4b" {
+		badges = append(badges, healthBadgeVM{Label: "non-m4b", Class: "badge-warn", Tooltip: "Audio format is not M4B"})
+	} else if b.TrackCount != nil && *b.TrackCount > 1 {
+		badges = append(badges, healthBadgeVM{Label: "multi-file", Class: "badge-warn", Tooltip: fmt.Sprintf("Folder contains %d audio files", *b.TrackCount)})
+	}
+	if fmtLower == "m4b" && b.ChapterCount != nil && *b.ChapterCount == 0 {
+		badges = append(badges, healthBadgeVM{Label: "0 ch", Class: "badge-pending", Tooltip: "M4B container has 0 chapters"})
+	}
+	if strings.TrimSpace(b.Narrator) == "" {
+		badges = append(badges, healthBadgeVM{Label: "no narrator", Class: "badge-pending", Tooltip: "Narrator tag is blank"})
+	}
+	if strings.TrimSpace(b.Series) == "" {
+		badges = append(badges, healthBadgeVM{Label: "no series", Class: "badge-subtle", Tooltip: "No series tag (standalone or untagged series)"})
+	} else if strings.TrimSpace(b.SeriesIndex) == "" {
+		badges = append(badges, healthBadgeVM{Label: "no series #", Class: "badge-pending", Tooltip: "Series is set without a series number"})
+	}
+	if strings.TrimSpace(b.AudibleASIN) == "" {
+		badges = append(badges, healthBadgeVM{Label: "no asin", Class: "badge-pending", Tooltip: "Audible ASIN is blank"})
+	}
+	if b.Year == nil || *b.Year <= 0 {
+		badges = append(badges, healthBadgeVM{Label: "no year", Class: "badge-subtle", Tooltip: "Release year is blank"})
+	}
+	if drifted {
+		tip := fmt.Sprintf("Stored: %s", storedRel)
+		if canonRel != "" {
+			tip = fmt.Sprintf("Stored: %s -> Canonical: %s", storedRel, canonRel)
+		}
+		badges = append(badges, healthBadgeVM{Label: "drift", Class: "badge-pending", Tooltip: tip})
+	}
+	return badges
 }
 
 func (s *Server) buildLibraryHealthPageVM(r *http.Request) pageVM {
@@ -406,6 +458,9 @@ func (s *Server) handleLibraryHealthTableUI(w http.ResponseWriter, r *http.Reque
 	s.writeTablePagerOOB(&out, pager)
 	out.WriteString(`<div id="health-filter-chips" class="health-chips-bar" hx-swap-oob="outerHTML">`)
 	_ = s.templates.ExecuteTemplate(&out, "health_filter_chips_inner", chips)
+	out.WriteString(`</div>`)
+	out.WriteString(`<div id="health-unprobed-banner" hx-swap-oob="outerHTML">`)
+	_ = s.templates.ExecuteTemplate(&out, "health_unprobed_banner_inner", summary.UnprobedHealth)
 	out.WriteString(`</div>`)
 
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
