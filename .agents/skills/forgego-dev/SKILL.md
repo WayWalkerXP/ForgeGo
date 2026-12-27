@@ -33,8 +33,10 @@ Preserve these rules across pipeline, store, API, Web UI, and TUI changes:
      explicitly on-demand, skips re-probing unchanged files (fast-path checks
      `.forge_id` + size + mtime + stream info + non-blank author/title), and
      marks vanished files `missing`.
-   - **Library edits** write immediately to both SQLite and disk, warn the user
-     first in the UI, and log before/after snapshots in `operations_log`.
+   - **Library edits & batch normalization** write immediately to both SQLite
+     and disk (using pre-flight writability checks and per-book fault isolation
+     for `library_batch_normalize`), warn the user first in the UI, and log
+     before/after snapshots in `operations_log`.
 
 2. **`.forge_id` sidecar & identity display**
    - Never rewrite audio files during Library Sync. Persist a hidden

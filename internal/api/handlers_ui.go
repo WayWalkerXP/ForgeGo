@@ -78,6 +78,7 @@ type bookRowVM struct {
 	TrackCount         int
 	IsMultiTrackFolder bool
 	HasTrackOverrides  bool
+	DriftHint          string
 }
 
 type duplicatePaneVM struct {
@@ -272,6 +273,8 @@ type operationRowVM struct {
 	Source         string
 	ModelDisplay   string
 	Reverted       bool
+	Failed         bool
+	ErrorText      string
 }
 
 const defaultTablePageSize = 250
@@ -306,6 +309,7 @@ type pageVM struct {
 	SortDir          string
 	LibraryLens      string
 	LibraryLenses    []libraryLensItemVM
+	Health           *libraryHealthVM
 	Pager            pagerVM
 	Books            []bookRowVM
 	ShownCount       int
@@ -420,6 +424,8 @@ func (s *Server) handleIncomingTableUI(w http.ResponseWriter, r *http.Request) {
 
 func normalizeLibraryLens(raw string) string {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "health":
+		return "health"
 	case "", "all":
 		return "all"
 	default:
@@ -436,11 +442,21 @@ func buildLibraryLenses(activeLens string) []libraryLensItemVM {
 			HXGet:  "/ui/library/lens?lens=all",
 			Active: activeLens == "all",
 		},
+		{
+			ID:     "health",
+			Label:  "Health",
+			Href:   "/library?lens=health",
+			HXGet:  "/ui/library/lens?lens=health",
+			Active: activeLens == "health",
+		},
 	}
 }
 
 func (s *Server) buildLibraryPageVM(r *http.Request) pageVM {
 	lens := normalizeLibraryLens(r.URL.Query().Get("lens"))
+	if lens == "health" {
+		return s.buildLibraryHealthPageVM(r)
+	}
 	q := strings.TrimSpace(r.URL.Query().Get("q"))
 	field := normalizeSearchField(r.URL.Query().Get("field"))
 	disp := strings.TrimSpace(r.URL.Query().Get("disposition"))
@@ -2290,6 +2306,14 @@ func (s *Server) queryOperationRows(ctx context.Context) []operationRowVM {
 		if modelDisp == "" {
 			modelDisp = "—"
 		}
+		failed := op.Operation == store.OperationNormalizeFailed
+		errText := ""
+		if failed {
+			var failSnap pipeline.NormalizeFailureSnapshot
+			if err := json.Unmarshal([]byte(op.AfterJSON), &failSnap); err == nil {
+				errText = failSnap.Error
+			}
+		}
 		rows = append(rows, operationRowVM{
 			ID:             op.ID,
 			CreatedDisplay: op.CreatedAt.UTC().Format("2006-01-02 15:04:05"),
@@ -2299,6 +2323,8 @@ func (s *Server) queryOperationRows(ctx context.Context) []operationRowVM {
 			Source:         string(op.Source),
 			ModelDisplay:   modelDisp,
 			Reverted:       op.RevertedAt != nil,
+			Failed:         failed,
+			ErrorText:      errText,
 		})
 	}
 	return rows

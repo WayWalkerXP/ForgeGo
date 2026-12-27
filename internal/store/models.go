@@ -58,6 +58,9 @@ type Book struct {
 	PreserveBitrate    bool
 	ShelfSuffix        string
 	DuplicateIgnoredOf string
+	HasCover           *bool
+	ChapterCount       *int
+	TrackCount         *int
 	CreatedAt          time.Time
 	UpdatedAt          time.Time
 }
@@ -70,6 +73,8 @@ type BookFilter struct {
 	SearchField    string
 	MissingASIN    bool
 	DuplicatesOnly bool
+	HealthIssue    string
+	ForgeIDs       []string
 	SortBy         string
 	SortDir        string // "asc" or "desc"
 	Limit          int
@@ -110,17 +115,19 @@ type BookArtifact struct {
 type OperationType string
 
 const (
-	OperationTagWrite OperationType = "tag_write"
-	OperationMove     OperationType = "move"
-	OperationConvert  OperationType = "convert"
-	OperationAIApply  OperationType = "ai_apply"
-	OperationRevert   OperationType = "revert"
+	OperationTagWrite        OperationType = "tag_write"
+	OperationMove            OperationType = "move"
+	OperationConvert         OperationType = "convert"
+	OperationAIApply         OperationType = "ai_apply"
+	OperationNormalize       OperationType = "normalize"
+	OperationNormalizeFailed OperationType = "normalize_failed"
+	OperationRevert          OperationType = "revert"
 )
 
 // Valid reports whether o is a recognized operation type.
 func (o OperationType) Valid() bool {
 	switch o {
-	case OperationTagWrite, OperationMove, OperationConvert, OperationAIApply, OperationRevert:
+	case OperationTagWrite, OperationMove, OperationConvert, OperationAIApply, OperationNormalize, OperationNormalizeFailed, OperationRevert:
 		return true
 	default:
 		return false
@@ -210,18 +217,21 @@ type ProposalFilter struct {
 type JobType string
 
 const (
-	JobTypeScan        JobType = "scan"
-	JobTypeLibrarySync JobType = "library_sync"
-	JobTypeProbe       JobType = "probe"
-	JobTypeConvert     JobType = "convert"
-	JobTypeAIClean     JobType = "ai_clean"
-	JobTypeShelve      JobType = "shelve"
+	JobTypeScan                  JobType = "scan"
+	JobTypeLibrarySync           JobType = "library_sync"
+	JobTypeLibraryBatchNormalize JobType = "library_batch_normalize"
+	JobTypeLibraryDuplicateScan  JobType = "library_duplicate_scan"
+	JobTypeSeriesCatalogSync     JobType = "series_catalog_sync"
+	JobTypeProbe                 JobType = "probe"
+	JobTypeConvert               JobType = "convert"
+	JobTypeAIClean               JobType = "ai_clean"
+	JobTypeShelve                JobType = "shelve"
 )
 
 // Valid reports whether t is a recognized job type.
 func (t JobType) Valid() bool {
 	switch t {
-	case JobTypeScan, JobTypeLibrarySync, JobTypeProbe, JobTypeConvert, JobTypeAIClean, JobTypeShelve:
+	case JobTypeScan, JobTypeLibrarySync, JobTypeLibraryBatchNormalize, JobTypeLibraryDuplicateScan, JobTypeSeriesCatalogSync, JobTypeProbe, JobTypeConvert, JobTypeAIClean, JobTypeShelve:
 		return true
 	default:
 		return false

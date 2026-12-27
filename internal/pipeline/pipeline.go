@@ -76,8 +76,9 @@ type Pipeline struct {
 	store  *store.Store
 	logger *slog.Logger
 
-	scanMu   sync.Mutex
-	uploadMu sync.Mutex
+	scanMu      sync.Mutex
+	uploadMu    sync.Mutex
+	normalizeMu sync.Mutex
 
 	archMu         sync.Mutex
 	archMatchCache map[string]cachedArchiveMatch
@@ -399,6 +400,11 @@ func (p *Pipeline) ShelveBook(ctx context.Context, forgeID, sourcePath string) (
 	if st, statErr := os.Stat(targetPath); statErr == nil {
 		book.FileSize = st.Size()
 		book.FileMtime = st.ModTime().Unix()
+	}
+	if hc, cc, tc := inspectBookHealthFast(ctx, filepath.Dir(targetPath), targetPath, 1); tc != nil {
+		book.HasCover = hc
+		book.ChapterCount = cc
+		book.TrackCount = tc
 	}
 	applyMetadataToBook(&book, meta)
 	if _, err := p.store.UpdateBook(ctx, book); err != nil {

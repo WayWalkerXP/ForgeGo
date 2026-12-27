@@ -99,6 +99,20 @@ func ExtractCoverOrFolder(ctx context.Context, audioPath string) ([]byte, string
 	return nil, "", err
 }
 
+// HasFolderCover reports whether dir contains a common non-empty sidecar cover
+// image (cover.jpg, cover.jpeg, cover.png, folder.jpg, folder.png) using stat only.
+func HasFolderCover(dir string) bool {
+	for _, name := range []string{"cover.jpg", "cover.jpeg", "cover.png", "folder.jpg", "folder.png"} {
+		p := filepath.Join(dir, name)
+		info, err := os.Stat(p)
+		if err != nil || info.IsDir() || info.Size() == 0 || info.Size() > maxCoverDownloadBytes {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
 func readFolderCover(dir string) ([]byte, string, bool) {
 	for _, name := range []string{"cover.jpg", "cover.jpeg", "cover.png", "folder.jpg", "folder.png"} {
 		p := filepath.Join(dir, name)

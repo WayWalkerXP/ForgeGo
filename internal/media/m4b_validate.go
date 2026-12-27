@@ -307,3 +307,213 @@ func validateMP4Track(trakBody []byte, fileSize int64) (isAudio bool, codec stri
 	}
 	return false, "", nil
 }
+
+// InspectMP4ContainerHealth performs fast, pure-Go inspection of an MP4/M4B/M4A
+// file's moov box (without reading mdat payloads or spawning ffprobe) to detect
+// whether cover artwork is present (embedded covr / vide track / folder cover)
+// and how many chapters are defined (QuickTime text track or Nero chpl atom).
+func InspectMP4ContainerHealth(path string) (hasCover bool, chapterCount int, ok bool) {
+	ext := strings.ToLower(filepath.Ext(path))
+	if ext != ".m4b" && ext != ".m4a" && ext != ".mp4" {
+		return false, 0, false
+	}
+
+	info, err := os.Stat(path)
+	if err != nil || info.IsDir() || info.Size() < 32 {
+		return false, 0, false
+	}
+
+	f, err := os.Open(path)
+	if err != nil {
+		return false, 0, false
+	}
+	defer f.Close()
+
+	topBoxes, err := scanTopLevelBoxes(f, info.Size())
+	if err != nil {
+		return false, 0, false
+	}
+
+	var moovBox *mp4Box
+	for i := range topBoxes {
+		if topBoxes[i].Type == "moov" {
+			moovBox = &topBoxes[i]
+			break
+		}
+	}
+	if moovBox == nil || moovBox.Size > maxValidMoovBytes {
+		return false, 0, false
+	}
+
+	moovBuf := make([]byte, moovBox.Size)
+	if _, err := f.ReadAt(moovBuf, moovBox.Offset); err != nil {
+		return false, 0, false
+	}
+	moovPayload := moovBuf[moovBox.HeaderSize:]
+	moovChildren, err := parseChildBoxes(moovPayload)
+	if err != nil {
+		return false, 0, false
+	}
+
+	var (
+		qtChapters   int
+		neroChapters int
+	)
+
+	for _, ch := range moovChildren {
+		body := moovPayload[ch.Offset+ch.HeaderSize : ch.Offset+ch.Size]
+		switch ch.Type {
+		case "udta":
+			cov, chpl := inspectUDTAHealth(body)
+			if cov {
+				hasCover = true
+			}
+			if chpl > neroChapters {
+				neroChapters = chpl
+			}
+		case "trak":
+			isVid, textSamples := inspectTrakHealth(body)
+			if isVid {
+				hasCover = true
+			}
+			if textSamples > qtChapters {
+				qtChapters = textSamples
+			}
+		}
+	}
+
+	if !hasCover && HasFolderCover(filepath.Dir(path)) {
+		hasCover = true
+	}
+	chapterCount = max(qtChapters, neroChapters)
+	return hasCover, chapterCount, true
+}
+
+func inspectUDTAHealth(udtaBody []byte) (hasCover bool, neroChapters int) {
+	children, err := parseChildBoxes(udtaBody)
+	if err != nil {
+		return false, 0
+	}
+	for _, ch := range children {
+		body := udtaBody[ch.Offset+ch.HeaderSize : ch.Offset+ch.Size]
+		switch ch.Type {
+		case "meta":
+			if len(body) < 4 {
+				continue
+			}
+			metaChildren, err := parseChildBoxes(body[4:])
+			if err != nil {
+				continue
+			}
+			for _, mc := range metaChildren {
+				if mc.Type != "ilst" {
+					continue
+				}
+				ilstBody := body[4+mc.Offset+mc.HeaderSize : 4+mc.Offset+mc.Size]
+				ilstItems, err := parseChildBoxes(ilstBody)
+				if err != nil {
+					continue
+				}
+				for _, item := range ilstItems {
+					if item.Type != "covr" {
+						continue
+					}
+					covrBody := ilstBody[item.Offset+item.HeaderSize : item.Offset+item.Size]
+					dataBoxes, err := parseChildBoxes(covrBody)
+					if err != nil {
+						continue
+					}
+					for _, db := range dataBoxes {
+						if db.Type == "data" && db.Size-db.HeaderSize > 8 {
+							hasCover = true
+							break
+						}
+					}
+				}
+			}
+		case "chpl":
+			// Nero chpl FullBox:
+			// version 1 (FFmpeg standard): [0..3] ver/flags, [4..7] reserved, [8] uint8 count
+			// version 0: [0..3] ver/flags, [4] uint8 count (or [5] if [4]==0 and len>5)
+			if len(body) >= 9 && body[0] == 1 {
+				neroChapters = max(neroChapters, int(body[8]))
+			} else if len(body) >= 5 && body[0] == 0 {
+				cnt := int(body[4])
+				if cnt == 0 && len(body) >= 6 {
+					cnt = int(body[5])
+				}
+				neroChapters = max(neroChapters, cnt)
+			}
+		}
+	}
+	return hasCover, neroChapters
+}
+
+func inspectTrakHealth(trakBody []byte) (isVideoCover bool, chapterSamples int) {
+	trakChildren, err := parseChildBoxes(trakBody)
+	if err != nil {
+		return false, 0
+	}
+	for _, tc := range trakChildren {
+		if tc.Type != "mdia" {
+			continue
+		}
+		mdiaBody := trakBody[tc.Offset+tc.HeaderSize : tc.Offset+tc.Size]
+		mdiaChildren, err := parseChildBoxes(mdiaBody)
+		if err != nil {
+			continue
+		}
+		var (
+			handler  string
+			minfBody []byte
+		)
+		for _, mc := range mdiaChildren {
+			mBody := mdiaBody[mc.Offset+mc.HeaderSize : mc.Offset+mc.Size]
+			switch mc.Type {
+			case "hdlr":
+				if len(mBody) >= 12 {
+					handler = string(mBody[8:12])
+				}
+			case "minf":
+				minfBody = mBody
+			}
+		}
+		if handler == "vide" {
+			isVideoCover = true
+			continue
+		}
+		if handler != "text" && handler != "sbtl" {
+			continue
+		}
+		if len(minfBody) == 0 {
+			continue
+		}
+		minfChildren, err := parseChildBoxes(minfBody)
+		if err != nil {
+			continue
+		}
+		for _, mfc := range minfChildren {
+			if mfc.Type != "stbl" {
+				continue
+			}
+			stblBody := minfBody[mfc.Offset+mfc.HeaderSize : mfc.Offset+mfc.Size]
+			stblChildren, err := parseChildBoxes(stblBody)
+			if err != nil {
+				continue
+			}
+			for _, sc := range stblChildren {
+				if sc.Type != "stsz" {
+					continue
+				}
+				sBody := stblBody[sc.Offset+sc.HeaderSize : sc.Offset+sc.Size]
+				if len(sBody) >= 12 {
+					count := int(binary.BigEndian.Uint32(sBody[8:12]))
+					if count > chapterSamples {
+						chapterSamples = count
+					}
+				}
+			}
+		}
+	}
+	return isVideoCover, chapterSamples
+}

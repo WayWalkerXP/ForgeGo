@@ -195,7 +195,7 @@ sudo setfacl -R -d -m u:forge:rwx -m g:developers:rwx /path/to/incoming
 
 ## 6. Database Migrations, Backups & Maintenance
 
-- **Automatic Embedded Migrations:** `forge` runs embedded SQL migrations (`internal/store/migrations/*.sql`) inside `BEGIN IMMEDIATE` transactions on startup. Current schema is `v9` (`0001_initial.sql` through `0009_incoming_track_overrides.sql`). If a database is newer than the binary, `forge` refuses to downgrade (`ErrSchemaNewer`).
+- **Automatic Embedded Migrations:** `forge` runs embedded SQL migrations (`internal/store/migrations/*.sql`) inside `BEGIN IMMEDIATE` transactions on startup. Current schema is `v10` (`0001_initial.sql` through `0010_library_health_and_normalize.sql`). If a database is newer than the binary, `forge` refuses to downgrade (`ErrSchemaNewer`).
 - **Safe Backups:** Because SQLite runs in WAL mode, back up `<state_dir>/forge.sqlite3` using SQLite's online backup API (`sqlite3 forge.sqlite3 ".backup '/backup/forge.sqlite3'"`) or while the service is stopped.
 - **Key Separation:** Keep `<parent_of_state_dir>/forge-keys/credentials.key` backed up separately from `state_dir`.
 
@@ -203,6 +203,7 @@ sudo setfacl -R -d -m u:forge:rwx -m g:developers:rwx /path/to/incoming
 - The Incoming Web UI includes an **Upload** modal backed by `POST /api/incoming/upload`, which streams single-file audiobooks (`.m4b`, `.m4a`, `.mp3`, `.flac`, `.ogg`, `.opus`, `.aac`) directly to disk via `r.MultipartReader()` into a hidden `<incoming_dir>/.upload-<uuid>.part` file, auto-suffixes collisions (`Book (1).m4b`), atomically places the completed file, and runs `incoming_sync`.
 - `forge serve` extends per-request HTTP read/write deadlines via `http.ResponseController` as upload chunks arrive so 1–2+ GB transfers do not time out in Go. If running behind a reverse proxy (Nginx, Caddy, Traefik, Cloudflare), ensure request body size limits and proxy timeouts allow large transfers (for example in Nginx: `client_max_body_size 4G;`, `proxy_request_buffering off;`, and generous `proxy_read_timeout` / `proxy_send_timeout`).
 - Multi-file incoming folder books expose a **Track & Chapter Editor** (`GET /ui/incoming/{id}/tracks`, `POST /api/incoming/{id}/tracks`) that stages track ordering and chapter titles in SQLite (`incoming_track_overrides`) and applies them non-destructively during FFmpeg M4B conversion.
+- **Library Health & Batch Normalization:** The Library **Health** lens (`?lens=health`) reads cover, chapter, and track counts cached in SQLite (backfilled automatically via pure-Go MP4 `moov` inspection on `SyncLibrary` without spawning `ffprobe`) and computes **Path Drift** purely in-memory against `naming.go` rules. Batch Author/Series/Narrator renames execute asynchronously through `library_batch_normalize` jobs (`internal/jobs`) with per-book pre-flight writability checks, pure-Go MP4 tag writes, collision-safe canonical moves, empty-parent pruning strictly below `library_dir`, `operations_log` recording (`normalize` / `normalize_failed`), and per-book fault isolation.
 
 ---
 

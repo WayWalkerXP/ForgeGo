@@ -15,6 +15,9 @@
 {{end}}
 
 {{define "library_lens_content"}}
+{{if eq .LibraryLens "health"}}
+  {{template "library_health_view" .}}
+{{else}}
 <div class="toolbar">
   <div class="toolbar-group">
     {{template "library_lens_bar" .}}
@@ -77,6 +80,7 @@
     </tbody>
   </table>
 </div>
+{{end}}
 {{end}}
 
 {{define "library_view"}}
