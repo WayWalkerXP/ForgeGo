@@ -106,7 +106,8 @@ type seriesRowVM struct {
 type librarySeriesVM struct {
 	ActiveStatus     string // "all" | "watched" | "missing" | "has_gaps" | "complete"
 	Search           string
-	SortBy           string // "name" | "gaps" | "owned"
+	SortBy           string // "name" | "name_desc" | "gaps" | "owned"
+	SortDir          string // "asc" | "desc"
 	IncludeNovellas  bool
 	IncludeOmnibuses bool
 	IncludeIgnored   bool
@@ -131,14 +132,19 @@ func normalizeSeriesStatusParam(raw string) string {
 	}
 }
 
-func normalizeSeriesSortParam(raw string) string {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
+func resolveSeriesSortParams(rawSort, rawDir string) (sortBy, sortDir string) {
+	switch strings.ToLower(strings.TrimSpace(rawSort)) {
 	case "gaps":
-		return "gaps"
+		return "gaps", normalizeSortDir(rawDir)
 	case "owned":
-		return "owned"
+		return "owned", normalizeSortDir(rawDir)
+	case "name_desc":
+		return "name_desc", "desc"
 	default:
-		return "name"
+		if strings.EqualFold(strings.TrimSpace(rawDir), "desc") {
+			return "name_desc", "desc"
+		}
+		return "name", "asc"
 	}
 }
 
@@ -424,15 +430,17 @@ func buildSeriesDetailVM(det store.SeriesDetail, defaultRegion string) seriesDet
 
 func (s *Server) queryLibrarySeriesVM(
 	ctx context.Context,
-	status, search, sortBy string,
+	status, search, sortBy, sortDir string,
 	includeNovellas, includeOmnibuses, includeIgnored bool,
 	openKeysRaw string,
 	requestedPage int,
 ) (*librarySeriesVM, pagerVM) {
+	sortBy, sortDir = resolveSeriesSortParams(sortBy, sortDir)
 	filter := store.SeriesFilter{
 		Status:           status,
 		Search:           search,
 		SortBy:           sortBy,
+		SortDir:          sortDir,
 		IncludeNovellas:  includeNovellas,
 		IncludeOmnibuses: includeOmnibuses,
 		IncludeIgnored:   includeIgnored,
@@ -492,6 +500,7 @@ func (s *Server) queryLibrarySeriesVM(
 		ActiveStatus:     status,
 		Search:           search,
 		SortBy:           sortBy,
+		SortDir:          sortDir,
 		IncludeNovellas:  includeNovellas,
 		IncludeOmnibuses: includeOmnibuses,
 		IncludeIgnored:   includeIgnored,
@@ -506,7 +515,7 @@ func (s *Server) buildLibrarySeriesPageVM(r *http.Request) pageVM {
 	ctx := r.Context()
 	status := normalizeSeriesStatusParam(r.URL.Query().Get("status"))
 	q := strings.TrimSpace(r.URL.Query().Get("q"))
-	sortBy := normalizeSeriesSortParam(r.URL.Query().Get("sort"))
+	sortBy, sortDir := resolveSeriesSortParams(r.URL.Query().Get("sort"), r.URL.Query().Get("dir"))
 	incNov := parseNovellasParam(r)
 	incOmn := parseOmnibusesParam(r)
 	incIgn := parseIgnoredParam(r)
@@ -514,7 +523,7 @@ func (s *Server) buildLibrarySeriesPageVM(r *http.Request) pageVM {
 	page := parsePageParam(r)
 
 	counts := s.loadNavCounts(ctx)
-	seriesVM, pager := s.queryLibrarySeriesVM(ctx, status, q, sortBy, incNov, incOmn, incIgn, openRaw, page)
+	seriesVM, pager := s.queryLibrarySeriesVM(ctx, status, q, sortBy, sortDir, incNov, incOmn, incIgn, openRaw, page)
 
 	return pageVM{
 		Title:         "Library",
@@ -635,7 +644,7 @@ func (s *Server) enqueueSeriesCatalogSync(ctx context.Context, singleSeriesKey s
 func (s *Server) handleListLibrarySeriesAPI(w http.ResponseWriter, r *http.Request) {
 	status := normalizeSeriesStatusParam(r.URL.Query().Get("status"))
 	q := strings.TrimSpace(r.URL.Query().Get("q"))
-	sortBy := normalizeSeriesSortParam(r.URL.Query().Get("sort"))
+	sortBy, sortDir := resolveSeriesSortParams(r.URL.Query().Get("sort"), r.URL.Query().Get("dir"))
 	limit := parseIntQuery(r, "limit", seriesPageSize)
 	offset := parseIntQuery(r, "offset", 0)
 
@@ -643,6 +652,7 @@ func (s *Server) handleListLibrarySeriesAPI(w http.ResponseWriter, r *http.Reque
 		Status:           status,
 		Search:           q,
 		SortBy:           sortBy,
+		SortDir:          sortDir,
 		IncludeNovellas:  parseNovellasParam(r),
 		IncludeOmnibuses: parseOmnibusesParam(r),
 		IncludeIgnored:   parseIgnoredParam(r),
@@ -660,6 +670,7 @@ func (s *Server) handleListLibrarySeriesAPI(w http.ResponseWriter, r *http.Reque
 		"counts":        counts,
 		"status":        status,
 		"sort":          sortBy,
+		"dir":           sortDir,
 		"matched_total": matched,
 		"count":         len(items),
 		"series":        items,
@@ -848,14 +859,14 @@ func (s *Server) handleUnignoreSeriesEntryAPI(w http.ResponseWriter, r *http.Req
 func (s *Server) writeSeriesListResponse(
 	w http.ResponseWriter,
 	ctx context.Context,
-	status, q, sortBy string,
+	status, q, sortBy, sortDir string,
 	incNov, incOmn, incIgn bool,
 	openRaw string,
 	page int,
 	toastErr bool,
 	toastMsg string,
 ) {
-	seriesVM, pager := s.queryLibrarySeriesVM(ctx, status, q, sortBy, incNov, incOmn, incIgn, openRaw, page)
+	seriesVM, pager := s.queryLibrarySeriesVM(ctx, status, q, sortBy, sortDir, incNov, incOmn, incIgn, openRaw, page)
 
 	var out bytes.Buffer
 	if err := s.templates.ExecuteTemplate(&out, "library_series_list", seriesVM); err != nil {
@@ -882,14 +893,14 @@ func (s *Server) writeSeriesListResponse(
 func (s *Server) handleLibrarySeriesListUI(w http.ResponseWriter, r *http.Request) {
 	status := normalizeSeriesStatusParam(r.URL.Query().Get("status"))
 	q := strings.TrimSpace(r.URL.Query().Get("q"))
-	sortBy := normalizeSeriesSortParam(r.URL.Query().Get("sort"))
+	sortBy, sortDir := resolveSeriesSortParams(r.URL.Query().Get("sort"), r.URL.Query().Get("dir"))
 	incNov := parseNovellasParam(r)
 	incOmn := parseOmnibusesParam(r)
 	incIgn := parseIgnoredParam(r)
 	openRaw := strings.TrimSpace(r.URL.Query().Get("open"))
 	page := parsePageParam(r)
 
-	s.writeSeriesListResponse(w, r.Context(), status, q, sortBy, incNov, incOmn, incIgn, openRaw, page, false, "")
+	s.writeSeriesListResponse(w, r.Context(), status, q, sortBy, sortDir, incNov, incOmn, incIgn, openRaw, page, false, "")
 }
 
 func (s *Server) handleLibrarySeriesBooksUI(w http.ResponseWriter, r *http.Request) {
@@ -948,11 +959,11 @@ func (s *Server) handleCheckSingleSeriesUI(w http.ResponseWriter, r *http.Reques
 	_, _ = w.Write(out.Bytes())
 }
 
-func (s *Server) readSeriesListStateFromForm(r *http.Request) (status, q, sortBy string, incNov, incOmn, incIgn bool, openRaw string, page int) {
+func (s *Server) readSeriesListStateFromForm(r *http.Request) (status, q, sortBy, sortDir string, incNov, incOmn, incIgn bool, openRaw string, page int) {
 	_ = r.ParseForm()
 	status = normalizeSeriesStatusParam(r.FormValue("status"))
 	q = strings.TrimSpace(r.FormValue("q"))
-	sortBy = normalizeSeriesSortParam(r.FormValue("sort"))
+	sortBy, sortDir = resolveSeriesSortParams(r.FormValue("sort"), r.FormValue("dir"))
 	incNov = parseNovellasParam(r)
 	incOmn = parseOmnibusesParam(r)
 	incIgn = parseIgnoredParam(r)
@@ -966,7 +977,7 @@ func (s *Server) readSeriesListStateFromForm(r *http.Request) (status, q, sortBy
 
 func (s *Server) handleToggleSeriesWatchUI(w http.ResponseWriter, r *http.Request) {
 	key := s.decodeSeriesKeyFromRequest(r)
-	status, q, sortBy, incNov, incOmn, incIgn, openRaw, page := s.readSeriesListStateFromForm(r)
+	status, q, sortBy, sortDir, incNov, incOmn, incIgn, openRaw, page := s.readSeriesListStateFromForm(r)
 
 	nextWatched := true
 	if raw := strings.TrimSpace(r.FormValue("watched")); raw != "" {
@@ -980,37 +991,37 @@ func (s *Server) handleToggleSeriesWatchUI(w http.ResponseWriter, r *http.Reques
 	}
 	watch, err := s.store.SetSeriesWatched(r.Context(), key, displayName, authorHint, nextWatched)
 	if err != nil {
-		s.writeSeriesListResponse(w, r.Context(), status, q, sortBy, incNov, incOmn, incIgn, openRaw, page, true, "Watch toggle failed: "+err.Error())
+		s.writeSeriesListResponse(w, r.Context(), status, q, sortBy, sortDir, incNov, incOmn, incIgn, openRaw, page, true, "Watch toggle failed: "+err.Error())
 		return
 	}
 	msg := fmt.Sprintf("Added %q to Watchlist", watch.SeriesName)
 	if !watch.Watched {
 		msg = fmt.Sprintf("Removed %q from Watchlist", watch.SeriesName)
 	}
-	s.writeSeriesListResponse(w, r.Context(), status, q, sortBy, incNov, incOmn, incIgn, openRaw, page, false, msg)
+	s.writeSeriesListResponse(w, r.Context(), status, q, sortBy, sortDir, incNov, incOmn, incIgn, openRaw, page, false, msg)
 }
 
 func (s *Server) handleSetSeriesAudibleIDUI(w http.ResponseWriter, r *http.Request) {
 	key := s.decodeSeriesKeyFromRequest(r)
-	status, q, sortBy, incNov, incOmn, incIgn, openRaw, page := s.readSeriesListStateFromForm(r)
+	status, q, sortBy, sortDir, incNov, incOmn, incIgn, openRaw, page := s.readSeriesListStateFromForm(r)
 	sid := strings.ToUpper(strings.TrimSpace(r.FormValue("audible_series_id")))
 	if r.FormValue("reset") == "true" {
 		sid = ""
 	}
 	if sid != "" && !isValidASINFormat(sid) {
-		s.writeSeriesListResponse(w, r.Context(), status, q, sortBy, incNov, incOmn, incIgn, openRaw, page, true, "Invalid Audible Series ASIN (must be 10 alphanumeric characters, or click Reset)")
+		s.writeSeriesListResponse(w, r.Context(), status, q, sortBy, sortDir, incNov, incOmn, incIgn, openRaw, page, true, "Invalid Audible Series ASIN (must be 10 alphanumeric characters, or click Reset)")
 		return
 	}
 	_, displayName, authorHint, _ := s.store.OwnedASINsForSeries(r.Context(), key)
 	if _, err := s.store.SetSeriesAudibleIDOverride(r.Context(), key, displayName, authorHint, sid, strings.TrimSpace(r.FormValue("audible_region"))); err != nil {
-		s.writeSeriesListResponse(w, r.Context(), status, q, sortBy, incNov, incOmn, incIgn, openRaw, page, true, "Failed saving Audible Series ID: "+err.Error())
+		s.writeSeriesListResponse(w, r.Context(), status, q, sortBy, sortDir, incNov, incOmn, incIgn, openRaw, page, true, "Failed saving Audible Series ID: "+err.Error())
 		return
 	}
 	msg := fmt.Sprintf("Linked %q to Audible Series ID %s - click Check Now to sync", displayName, sid)
 	if sid == "" {
 		msg = fmt.Sprintf("Reset Audible Series ID for %q", displayName)
 	}
-	s.writeSeriesListResponse(w, r.Context(), status, q, sortBy, incNov, incOmn, incIgn, openRaw, page, false, msg)
+	s.writeSeriesListResponse(w, r.Context(), status, q, sortBy, sortDir, incNov, incOmn, incIgn, openRaw, page, false, msg)
 }
 
 func (s *Server) lookupSeriesCatalogTitle(ctx context.Context, seriesKey, entryKey string) string {
@@ -1028,7 +1039,7 @@ func (s *Server) lookupSeriesCatalogTitle(ctx context.Context, seriesKey, entryK
 
 func (s *Server) handleIgnoreSeriesEntryUI(w http.ResponseWriter, r *http.Request) {
 	key := s.decodeSeriesKeyFromRequest(r)
-	status, q, sortBy, incNov, incOmn, incIgn, openRaw, page := s.readSeriesListStateFromForm(r)
+	status, q, sortBy, sortDir, incNov, incOmn, incIgn, openRaw, page := s.readSeriesListStateFromForm(r)
 	entryKey := strings.TrimSpace(r.FormValue("entry_key"))
 	title := strings.TrimSpace(r.FormValue("title"))
 	if title == "" && entryKey != "" {
@@ -1037,19 +1048,19 @@ func (s *Server) handleIgnoreSeriesEntryUI(w http.ResponseWriter, r *http.Reques
 	reason := strings.TrimSpace(r.FormValue("reason"))
 
 	if err := s.store.AddSeriesIgnoredEntry(r.Context(), key, entryKey, title, reason); err != nil {
-		s.writeSeriesListResponse(w, r.Context(), status, q, sortBy, incNov, incOmn, incIgn, openRaw, page, true, "Failed ignoring entry: "+err.Error())
+		s.writeSeriesListResponse(w, r.Context(), status, q, sortBy, sortDir, incNov, incOmn, incIgn, openRaw, page, true, "Failed ignoring entry: "+err.Error())
 		return
 	}
 	label := title
 	if label == "" {
 		label = entryKey
 	}
-	s.writeSeriesListResponse(w, r.Context(), status, q, sortBy, incNov, incOmn, incIgn, openRaw, page, false, fmt.Sprintf("Ignored %q for this series", label))
+	s.writeSeriesListResponse(w, r.Context(), status, q, sortBy, sortDir, incNov, incOmn, incIgn, openRaw, page, false, fmt.Sprintf("Ignored %q for this series", label))
 }
 
 func (s *Server) handleUnignoreSeriesEntryUI(w http.ResponseWriter, r *http.Request) {
 	key := s.decodeSeriesKeyFromRequest(r)
-	status, q, sortBy, incNov, incOmn, incIgn, openRaw, page := s.readSeriesListStateFromForm(r)
+	status, q, sortBy, sortDir, incNov, incOmn, incIgn, openRaw, page := s.readSeriesListStateFromForm(r)
 	entryKey := strings.TrimSpace(r.FormValue("entry_key"))
 	title := strings.TrimSpace(r.FormValue("title"))
 	if title == "" && entryKey != "" {
@@ -1057,14 +1068,14 @@ func (s *Server) handleUnignoreSeriesEntryUI(w http.ResponseWriter, r *http.Requ
 	}
 
 	if err := s.store.RemoveSeriesIgnoredEntry(r.Context(), key, entryKey); err != nil {
-		s.writeSeriesListResponse(w, r.Context(), status, q, sortBy, incNov, incOmn, incIgn, openRaw, page, true, "Failed un-ignoring entry: "+err.Error())
+		s.writeSeriesListResponse(w, r.Context(), status, q, sortBy, sortDir, incNov, incOmn, incIgn, openRaw, page, true, "Failed un-ignoring entry: "+err.Error())
 		return
 	}
 	label := title
 	if label == "" {
 		label = entryKey
 	}
-	s.writeSeriesListResponse(w, r.Context(), status, q, sortBy, incNov, incOmn, incIgn, openRaw, page, false, fmt.Sprintf("Restored %q to series diff", label))
+	s.writeSeriesListResponse(w, r.Context(), status, q, sortBy, sortDir, incNov, incOmn, incIgn, openRaw, page, false, fmt.Sprintf("Restored %q to series diff", label))
 }
 
 func isValidASINFormat(s string) bool {

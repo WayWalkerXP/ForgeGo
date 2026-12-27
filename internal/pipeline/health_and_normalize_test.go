@@ -675,3 +675,68 @@ func TestStage3B_BatchNormalize_PreflightPermissionFailureAndFaultIsolation(t *t
 		t.Errorf("expected OperationNormalize for good book, got %+v", goodOps)
 	}
 }
+
+func TestListLibraryEntities_SeriesIgnoresArticles_AuthorAndNarratorDoNot(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	p, st, _ := setupHealthPipeline(t)
+
+	seed := []store.Book{
+		{Author: "The Author Collective", Title: "Book 1", Series: "The Expanse", Narrator: "The Full Cast"},
+		{Author: "Brandon Sanderson", Title: "Book 2", Series: "Cradle", Narrator: "Michael Kramer"},
+		{Author: "A. G. Riddle", Title: "Book 3", Series: "A Memory", Narrator: "An Narrator"},
+		{Author: "Zack Z.", Title: "Book 4", Series: "Mirage", Narrator: "Zack Voice"},
+	}
+	for _, b := range seed {
+		id, _ := identity.NewForgeID()
+		b.ForgeID = id
+		b.Disposition = store.DispositionShelved
+		b.Format = "m4b"
+		b.RelativePath = b.Author + "/" + b.Title + "_" + id + ".m4b"
+		if _, err := st.CreateBook(ctx, b); err != nil {
+			t.Fatalf("CreateBook(%s): %v", b.Title, err)
+		}
+	}
+
+	// Series entities MUST ignore leading articles: Cradle -> The Expanse -> A Memory -> Mirage.
+	serRes, err := p.ListLibraryEntities(ctx, store.EntitySeries, "", false)
+	if err != nil {
+		t.Fatalf("ListLibraryEntities(series): %v", err)
+	}
+	gotSeries := make([]string, len(serRes.Items))
+	for i, it := range serRes.Items {
+		gotSeries[i] = it.Name
+	}
+	wantSeries := []string{"Cradle", "The Expanse", "A Memory", "Mirage"}
+	if strings.Join(gotSeries, "|") != strings.Join(wantSeries, "|") {
+		t.Errorf("series entity order = %v, want %v", gotSeries, wantSeries)
+	}
+
+	// Author entities MUST NOT strip leading articles ("The Author Collective" stays under T, after Brandon Sanderson).
+	authRes, err := p.ListLibraryEntities(ctx, store.EntityAuthor, "", false)
+	if err != nil {
+		t.Fatalf("ListLibraryEntities(author): %v", err)
+	}
+	gotAuthors := make([]string, len(authRes.Items))
+	for i, it := range authRes.Items {
+		gotAuthors[i] = it.Name
+	}
+	wantAuthors := []string{"A. G. Riddle", "Brandon Sanderson", "The Author Collective", "Zack Z."}
+	if strings.Join(gotAuthors, "|") != strings.Join(wantAuthors, "|") {
+		t.Errorf("author entity order = %v, want %v", gotAuthors, wantAuthors)
+	}
+
+	// Narrator entities MUST NOT strip leading articles ("An Narrator" stays under A, "The Full Cast" stays under T).
+	narRes, err := p.ListLibraryEntities(ctx, store.EntityNarrator, "", false)
+	if err != nil {
+		t.Fatalf("ListLibraryEntities(narrator): %v", err)
+	}
+	gotNarrators := make([]string, len(narRes.Items))
+	for i, it := range narRes.Items {
+		gotNarrators[i] = it.Name
+	}
+	wantNarrators := []string{"An Narrator", "Michael Kramer", "The Full Cast", "Zack Voice"}
+	if strings.Join(gotNarrators, "|") != strings.Join(wantNarrators, "|") {
+		t.Errorf("narrator entity order = %v, want %v", gotNarrators, wantNarrators)
+	}
+}

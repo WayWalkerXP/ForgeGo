@@ -55,7 +55,12 @@ Current schema version: **v14**.
   either across **All fields** (`SearchField == ""` / `"all"`) or scoped to a
   single allowlisted column via `BookFilter.SearchField` (`field` query param).
 - Sorting uses a strict SQL allowlist (`buildBookOrderBy`); never interpolate
-  raw query parameters into `ORDER BY`.
+  raw query parameters into `ORDER BY`. Title and Series sorting across SQL
+  (`internal/store/sort.go`, `books.go`, `health.go`) and Go (`series.go`,
+  `pipeline/normalize.go` Series entities, `handlers_archive.go`, `handlers_ui.go`)
+  ignores a single leading English article (`"A "`, `"An "`, `"The "`) with
+  deterministic original-string tie-breaking and blank-last precedence, without
+  altering Author/Narrator sorting, displayed text, canonical paths, or `series_key`.
 - `BookFilter` flags: `Disposition` / `Dispositions`, `Search`, `SearchField`,
   `MissingASIN`, `DuplicatesOnly`, `SortBy`, `SortDir`, `Limit`, `Offset`.
 - Web UI listings (`Incoming`, `Library`, and `Archive`) paginate at `250` rows

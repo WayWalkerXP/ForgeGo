@@ -308,28 +308,31 @@ func buildBookOrderBy(sortBy, sortDir string) string {
 		dir = "DESC"
 	}
 
+	titleSortAsc := fmt.Sprintf("%s ASC, TRIM(title) COLLATE NOCASE ASC", sqlSortIgnoreArticle("title"))
+	seriesSortAsc := fmt.Sprintf("%s ASC, TRIM(series) COLLATE NOCASE ASC", sqlSortIgnoreArticle("series"))
+
 	switch strings.ToLower(strings.TrimSpace(sortBy)) {
 	case "run", "ready":
-		return fmt.Sprintf("include_in_run %s, LOWER(title) ASC, forge_id ASC", dir)
+		return fmt.Sprintf("include_in_run %s, %s, forge_id ASC", dir, titleSortAsc)
 	case "id", "forge_id":
 		// ShortID displays the last 8 chars of UUIDv7; sort by the same tail for intuitive visual ordering.
 		return fmt.Sprintf("SUBSTR(forge_id, -8) %s, forge_id %s", dir, dir)
 	case "status", "disposition":
-		return fmt.Sprintf("disposition %s, LOWER(title) ASC, forge_id ASC", dir)
+		return fmt.Sprintf("disposition %s, %s, forge_id ASC", dir, titleSortAsc)
 	case "author":
-		return fmt.Sprintf("CASE WHEN TRIM(author) = '' THEN 1 ELSE 0 END ASC, LOWER(author) %s, LOWER(series) ASC, CAST(series_index AS REAL) ASC, LOWER(title) ASC, forge_id ASC", dir)
+		return fmt.Sprintf("CASE WHEN TRIM(author) = '' THEN 1 ELSE 0 END ASC, LOWER(author) %s, %s, CAST(series_index AS REAL) ASC, %s, forge_id ASC", dir, seriesSortAsc, titleSortAsc)
 	case "title":
-		return fmt.Sprintf("CASE WHEN TRIM(title) = '' THEN 1 ELSE 0 END ASC, LOWER(title) %s, LOWER(author) ASC, forge_id ASC", dir)
+		return fmt.Sprintf("CASE WHEN TRIM(title) = '' THEN 1 ELSE 0 END ASC, %s %s, TRIM(title) COLLATE NOCASE %s, LOWER(author) ASC, forge_id ASC", sqlSortIgnoreArticle("title"), dir, dir)
 	case "series":
-		return fmt.Sprintf("CASE WHEN TRIM(series) = '' THEN 1 ELSE 0 END ASC, LOWER(series) %s, CAST(series_index AS REAL) %s, series_index %s, LOWER(title) ASC, forge_id ASC", dir, dir, dir)
+		return fmt.Sprintf("CASE WHEN TRIM(series) = '' THEN 1 ELSE 0 END ASC, %s %s, TRIM(series) COLLATE NOCASE %s, CAST(series_index AS REAL) %s, series_index %s, %s, forge_id ASC", sqlSortIgnoreArticle("series"), dir, dir, dir, dir, titleSortAsc)
 	case "fmt", "format":
-		return fmt.Sprintf("LOWER(format) %s, LOWER(title) ASC, forge_id ASC", dir)
+		return fmt.Sprintf("LOWER(format) %s, %s, forge_id ASC", dir, titleSortAsc)
 	case "audio", "bitrate":
-		return fmt.Sprintf("bitrate_kbps %s, channels %s, LOWER(title) ASC, forge_id ASC", dir, dir)
+		return fmt.Sprintf("bitrate_kbps %s, channels %s, %s, forge_id ASC", dir, dir, titleSortAsc)
 	case "duration":
-		return fmt.Sprintf("duration_sec %s, LOWER(title) ASC, forge_id ASC", dir)
+		return fmt.Sprintf("duration_sec %s, %s, forge_id ASC", dir, titleSortAsc)
 	case "asin":
-		return fmt.Sprintf("CASE WHEN TRIM(audible_asin) = '' THEN 1 ELSE 0 END ASC, LOWER(audible_asin) %s, LOWER(title) ASC, forge_id ASC", dir)
+		return fmt.Sprintf("CASE WHEN TRIM(audible_asin) = '' THEN 1 ELSE 0 END ASC, LOWER(audible_asin) %s, %s, forge_id ASC", dir, titleSortAsc)
 	default:
 		return "updated_at DESC, forge_id DESC"
 	}
