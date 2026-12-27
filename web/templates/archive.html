@@ -45,7 +45,7 @@
     {{if .ArchiveDirPath}}
       <span class="muted" title="Configured paths.archive_dir">· <code>{{.ArchiveDirPath}}</code></span>
     {{end}}
-    <span class="muted"><span class="kbd">/</span> search · <span class="kbd">[</span>/<span class="kbd">]</span> page · <span class="kbd">j</span>/<span class="kbd">k</span> select</span>
+    {{template "keys_button"}}
   </div>
 </div>
 

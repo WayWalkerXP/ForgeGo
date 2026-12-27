@@ -218,3 +218,23 @@ func TestUI_PaginationAndFieldScopedSearch(t *testing.T) {
 		t.Errorf("Archive page 2 missing range summary")
 	}
 }
+
+func TestUI_KeysButtonReplacesInlineShortcutHints(t *testing.T) {
+	t.Parallel()
+
+	fx := newTestFixture(t)
+	for _, route := range []string{"/", "/library", "/archive", "/review"} {
+		rec := httptest.NewRecorder()
+		fx.srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, route, nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s status = %d, want 200", route, rec.Code)
+		}
+		html := rec.Body.String()
+		if !strings.Contains(html, `onclick="forgeOpenKeysModal()"`) {
+			t.Errorf("GET %s missing Keys modal button", route)
+		}
+		if strings.Contains(html, `<span class="kbd">/</span> search`) {
+			t.Errorf("GET %s still contains legacy inline shortcut hint text", route)
+		}
+	}
+}

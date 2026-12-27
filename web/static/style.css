@@ -725,6 +725,41 @@ table.dense thead th.sortable.is-sorted {
   box-shadow: 0 12px 36px rgba(0, 0, 0, 0.55);
 }
 
+.modal-dialog-sm {
+  width: min(460px, 94vw);
+}
+
+.keys-section-title {
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--orange);
+  margin: 10px 0 4px 0;
+}
+
+.keys-section-title:first-child {
+  margin-top: 0;
+}
+
+.keys-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.keys-table td {
+  padding: 4px 6px;
+  border-bottom: 1px solid var(--border);
+  vertical-align: middle;
+}
+
+.keys-col-key {
+  width: 112px;
+  white-space: nowrap;
+  color: var(--fg0);
+}
+
 .modal-header {
   display: flex;
   align-items: center;
