@@ -48,6 +48,12 @@ type libraryLensItemVM struct {
 	Active bool
 }
 
+type healthBadgeVM struct {
+	Label   string
+	Class   string
+	Tooltip string
+}
+
 type bookRowVM struct {
 	ForgeID         string
 	ShortID         string
@@ -79,6 +85,7 @@ type bookRowVM struct {
 	IsMultiTrackFolder bool
 	HasTrackOverrides  bool
 	DriftHint          string
+	HealthBadges       []healthBadgeVM
 }
 
 type duplicatePaneVM struct {

@@ -164,7 +164,22 @@ func TestStage3A_LibraryHealthCountsAndDBOnlyPathDrift(t *testing.T) {
 		RelativePath: "Martha Wells/All Systems Red/All Systems Red.mp3",
 	})
 
-	// 4. Incoming book should be ignored completely by shelved health inspection.
+	// 4. Standalone book with complete core tags (ASIN + Year + Cover + Chapters + Narrator + canonical path)
+	// and blank Series: must count in MissingSeries ONLY, NOT SparseMetadata.
+	standaloneID := mustCreate(store.Book{
+		Author:       "Blake Crouch",
+		Title:        "Dark Matter",
+		Narrator:     "Jon Lindstrom",
+		Year:         intPtr(2016),
+		AudibleASIN:  "B01CUKULGA",
+		Format:       "m4b",
+		HasCover:     boolPtr(true),
+		ChapterCount: intPtr(18),
+		TrackCount:   intPtr(1),
+		RelativePath: "Blake Crouch/Dark Matter/Dark Matter (2016) [B01CUKULGA].m4b",
+	})
+
+	// 5. Incoming book should be ignored completely by shelved health inspection.
 	incID, _ := identity.NewForgeID()
 	if _, err := st.CreateBook(ctx, store.Book{
 		ForgeID:      incID,
@@ -184,8 +199,8 @@ func TestStage3A_LibraryHealthCountsAndDBOnlyPathDrift(t *testing.T) {
 		t.Fatalf("InspectLibraryHealth: %v", err)
 	}
 
-	if summary.TotalShelved != 3 {
-		t.Errorf("TotalShelved = %d, want 3", summary.TotalShelved)
+	if summary.TotalShelved != 4 {
+		t.Errorf("TotalShelved = %d, want 4", summary.TotalShelved)
 	}
 	if summary.UnprobedHealth != 1 {
 		t.Errorf("UnprobedHealth = %d, want 1", summary.UnprobedHealth)
@@ -202,14 +217,17 @@ func TestStage3A_LibraryHealthCountsAndDBOnlyPathDrift(t *testing.T) {
 	if summary.MissingNarrator != 1 {
 		t.Errorf("MissingNarrator = %d, want 1", summary.MissingNarrator)
 	}
+	if summary.MissingSeries != 2 {
+		t.Errorf("MissingSeries = %d, want 2 (nonM4B + standalone)", summary.MissingSeries)
+	}
 	if summary.SparseMetadata != 1 {
-		t.Errorf("SparseMetadata = %d, want 1", summary.SparseMetadata)
+		t.Errorf("SparseMetadata = %d, want 1 (nonM4B only; standalone has ASIN+Year)", summary.SparseMetadata)
 	}
 	if summary.PathDrift != 1 || len(summary.DriftedIDs) != 1 || summary.DriftedIDs[0] != driftedID {
 		t.Errorf("PathDrift = %d (%v), want 1 ([%s])", summary.PathDrift, summary.DriftedIDs, driftedID)
 	}
-	if summary.AnyIssue != 2 {
-		t.Errorf("AnyIssue = %d, want 2 (drifted + nonM4B)", summary.AnyIssue)
+	if summary.AnyIssue != 3 {
+		t.Errorf("AnyIssue = %d, want 3 (drifted + nonM4B + standalone)", summary.AnyIssue)
 	}
 
 	// Verify store filter queries return exact books for each health issue.
@@ -231,6 +249,14 @@ func TestStage3A_LibraryHealthCountsAndDBOnlyPathDrift(t *testing.T) {
 	checkFilter(store.HealthIssueMissingNarrator, driftedID)
 	checkFilter(store.HealthIssueNonM4B, nonM4BID)
 	checkFilter(store.HealthIssueSparseMetadata, nonM4BID)
+
+	msBooks, err := st.ListBooks(ctx, store.BookFilter{
+		Disposition: store.DispositionShelved,
+		HealthIssue: store.HealthIssueMissingSeries,
+	})
+	if err != nil || len(msBooks) != 2 {
+		t.Fatalf("ListBooks(missing_series) = (%d, %v), want 2 (%s, %s)", len(msBooks), err, nonM4BID, standaloneID)
+	}
 
 	// Healthy book must not appear in AnyIssueIDs.
 	for _, id := range summary.AnyIssueIDs {

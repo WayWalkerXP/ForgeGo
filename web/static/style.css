@@ -387,7 +387,8 @@ table.dense tbody td {
 .badge-trashed, .badge-cancelled, .badge-reverted { background: var(--bg3); color: var(--fg0); }
 .badge-running { background: var(--blue); color: var(--bg-hard); }
 .badge-queued { background: var(--purple); color: var(--bg-hard); }
-.badge-duplicate { background: var(--orange); color: var(--bg-hard); }
+.badge-duplicate, .badge-warn { background: var(--orange); color: var(--bg-hard); }
+.badge-subtle { background: var(--bg2); color: var(--fg2); border: 1px solid var(--bg3); font-weight: 600; }
 
 button.badge-btn {
   border: 1px solid transparent;

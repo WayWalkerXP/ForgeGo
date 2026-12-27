@@ -14,6 +14,7 @@ const (
 	HealthIssueNonM4B          = "non_m4b"
 	HealthIssueUnchapteredM4B  = "unchaptered_m4b"
 	HealthIssueMissingNarrator = "missing_narrator"
+	HealthIssueMissingSeries   = "missing_series"
 	HealthIssueSparseMetadata  = "sparse_metadata"
 	HealthIssuePathDrift       = "path_drift"
 )
@@ -60,8 +61,10 @@ func buildBookHealthClause(issue string) (string, bool) {
 		return "(LOWER(TRIM(format)) = 'm4b' AND chapter_count IS NOT NULL AND chapter_count = 0)", true
 	case HealthIssueMissingNarrator:
 		return "(TRIM(narrator) = '')", true
+	case HealthIssueMissingSeries:
+		return "(TRIM(series) = '' OR TRIM(series_index) = '')", true
 	case HealthIssueSparseMetadata:
-		return "(TRIM(series) = '' OR TRIM(series_index) = '' OR TRIM(audible_asin) = '' OR year IS NULL OR year <= 0 OR TRIM(author) = '' OR TRIM(title) = '')", true
+		return "(TRIM(audible_asin) = '' OR year IS NULL OR year <= 0 OR TRIM(author) = '' OR TRIM(title) = '' OR (TRIM(series) != '' AND TRIM(series_index) = ''))", true
 	default:
 		return "", false
 	}
@@ -75,6 +78,7 @@ type HealthSQLCounts struct {
 	NonM4B          int
 	UnchapteredM4B  int
 	MissingNarrator int
+	MissingSeries   int
 	SparseMetadata  int
 }
 
@@ -88,7 +92,8 @@ SELECT
 	COALESCE(SUM(CASE WHEN LOWER(TRIM(format)) != 'm4b' OR (track_count IS NOT NULL AND track_count > 1) THEN 1 ELSE 0 END), 0),
 	COALESCE(SUM(CASE WHEN LOWER(TRIM(format)) = 'm4b' AND chapter_count IS NOT NULL AND chapter_count = 0 THEN 1 ELSE 0 END), 0),
 	COALESCE(SUM(CASE WHEN TRIM(narrator) = '' THEN 1 ELSE 0 END), 0),
-	COALESCE(SUM(CASE WHEN TRIM(series) = '' OR TRIM(series_index) = '' OR TRIM(audible_asin) = '' OR year IS NULL OR year <= 0 OR TRIM(author) = '' OR TRIM(title) = '' THEN 1 ELSE 0 END), 0)
+	COALESCE(SUM(CASE WHEN TRIM(series) = '' OR TRIM(series_index) = '' THEN 1 ELSE 0 END), 0),
+	COALESCE(SUM(CASE WHEN TRIM(audible_asin) = '' OR year IS NULL OR year <= 0 OR TRIM(author) = '' OR TRIM(title) = '' OR (TRIM(series) != '' AND TRIM(series_index) = '') THEN 1 ELSE 0 END), 0)
 FROM books
 WHERE disposition = 'shelved'`
 
@@ -100,6 +105,7 @@ WHERE disposition = 'shelved'`
 		&c.NonM4B,
 		&c.UnchapteredM4B,
 		&c.MissingNarrator,
+		&c.MissingSeries,
 		&c.SparseMetadata,
 	); err != nil {
 		return HealthSQLCounts{}, fmt.Errorf("counting shelved health issues: %w", err)

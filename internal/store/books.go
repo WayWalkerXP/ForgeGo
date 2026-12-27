@@ -372,6 +372,20 @@ func buildBookFilterWhere(filter BookFilter) ([]string, []any, error) {
 	if filter.ForgeIDs != nil {
 		if len(filter.ForgeIDs) == 0 {
 			where = append(where, "1 = 0")
+		} else if len(filter.ForgeIDs) > 900 {
+			// Avoid SQLite SQLITE_MAX_VARIABLE_NUMBER limits on large libraries.
+			var b strings.Builder
+			b.WriteString("forge_id IN (")
+			for i, id := range filter.ForgeIDs {
+				if i > 0 {
+					b.WriteByte(',')
+				}
+				b.WriteByte('\'')
+				b.WriteString(strings.ReplaceAll(id, "'", "''"))
+				b.WriteByte('\'')
+			}
+			b.WriteByte(')')
+			where = append(where, b.String())
 		} else {
 			placeholders := make([]string, 0, len(filter.ForgeIDs))
 			for _, id := range filter.ForgeIDs {

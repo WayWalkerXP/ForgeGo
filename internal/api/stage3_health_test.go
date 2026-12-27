@@ -91,8 +91,11 @@ func TestStage3A_HealthLensAndReadOnlyIssueEndpoints(t *testing.T) {
 	ctx := context.Background()
 
 	bFalse := false
+	bTrue := true
 	zZero := 0
 	one := 1
+	ch10 := 10
+	yr1965 := 1965
 
 	id1, _ := identity.NewForgeID()
 	if _, err := st.CreateBook(ctx, store.Book{
@@ -109,9 +112,31 @@ func TestStage3A_HealthLensAndReadOnlyIssueEndpoints(t *testing.T) {
 		t.Fatalf("CreateBook: %v", err)
 	}
 
-	// 1. GET /library?lens=health renders Health lens chips, drift badge, and keeps #mini-player outside </main>.
+	// Second completely healthy book so All Issues matches 1 of 2 shelved books.
+	id2, _ := identity.NewForgeID()
+	if _, err := st.CreateBook(ctx, store.Book{
+		ForgeID:      id2,
+		Disposition:  store.DispositionShelved,
+		Author:       "Frank Herbert",
+		Title:        "Dune",
+		Series:       "Dune",
+		SeriesIndex:  "1",
+		Narrator:     "Scott Brick",
+		Year:         &yr1965,
+		AudibleASIN:  "B002V1OF70",
+		Format:       "m4b",
+		HasCover:     &bTrue,
+		ChapterCount: &ch10,
+		TrackCount:   &one,
+		RelativePath: "Frank Herbert/Dune/01 - Dune/Dune (1965) [B002V1OF70].m4b",
+	}); err != nil {
+		t.Fatalf("CreateBook healthy: %v", err)
+	}
+
+	// 1. GET /library?lens=health (All Issues default) renders split chips, filtered pager text,
+	// per-row reason badges (including drift), and keeps #mini-player outside </main>.
 	rec := httptest.NewRecorder()
-	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/library?lens=health&issue=path_drift", nil))
+	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/library?lens=health", nil))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET /library?lens=health status = %d, want 200", rec.Code)
 	}
@@ -124,10 +149,19 @@ func TestStage3A_HealthLensAndReadOnlyIssueEndpoints(t *testing.T) {
 		`Non-M4B / Multi-file`,
 		`Unchaptered M4B`,
 		`Missing Narrator`,
-		`Missing Series / Sparse`,
+		`Missing Series`,
+		`Sparse Metadata`,
 		`Path Drift`,
+		`Showing 1 of 2 books`,
 		`The Hobbit`,
+		`>no cover</span>`,
+		`>0 ch</span>`,
+		`>no narrator</span>`,
+		`>no series</span>`,
+		`>no asin</span>`,
+		`>no year</span>`,
 		`class="badge badge-pending" title="Stored: Drifted/The Hobbit.m4b`,
+		`id="health-unprobed-banner"`,
 		`<div id="mini-player"></div>`,
 	} {
 		if !strings.Contains(html, want) {
@@ -138,15 +172,15 @@ func TestStage3A_HealthLensAndReadOnlyIssueEndpoints(t *testing.T) {
 		t.Errorf("expected #mini-player strictly outside </main>")
 	}
 
-	// 2. HTMX table endpoint returns rows + OOB pager + OOB refreshed filter chips.
+	// 2. HTMX table endpoint returns rows + OOB pager + OOB refreshed filter chips + OOB unprobed banner.
 	tblRec := httptest.NewRecorder()
 	srv.ServeHTTP(tblRec, httptest.NewRequest(http.MethodGet, "/ui/library/health/table?issue=missing_cover", nil))
 	if tblRec.Code != http.StatusOK {
 		t.Fatalf("GET /ui/library/health/table status = %d, want 200", tblRec.Code)
 	}
 	tblHTML := tblRec.Body.String()
-	if !strings.Contains(tblHTML, `The Hobbit`) || !strings.Contains(tblHTML, `id="health-filter-chips"`) {
-		t.Errorf("health table fragment missing row or OOB chips")
+	if !strings.Contains(tblHTML, `The Hobbit`) || !strings.Contains(tblHTML, `id="health-filter-chips"`) || !strings.Contains(tblHTML, `id="health-unprobed-banner"`) {
+		t.Errorf("health table fragment missing row, OOB chips, or OOB unprobed banner")
 	}
 
 	// 3. REST JSON API GET /api/library/health?issue=path_drift returns summary + books.
@@ -161,6 +195,8 @@ func TestStage3A_HealthLensAndReadOnlyIssueEndpoints(t *testing.T) {
 			MissingCover    int `json:"missing_cover"`
 			UnchapteredM4B  int `json:"unchaptered_m4b"`
 			MissingNarrator int `json:"missing_narrator"`
+			MissingSeries   int `json:"missing_series"`
+			SparseMetadata  int `json:"sparse_metadata"`
 			PathDrift       int `json:"path_drift"`
 		} `json:"summary"`
 		Count int `json:"count"`
@@ -168,7 +204,7 @@ func TestStage3A_HealthLensAndReadOnlyIssueEndpoints(t *testing.T) {
 	if err := json.Unmarshal(apiRec.Body.Bytes(), &healthResp); err != nil {
 		t.Fatalf("decode /api/library/health: %v", err)
 	}
-	if healthResp.Summary.TotalShelved != 1 || healthResp.Summary.MissingCover != 1 || healthResp.Summary.UnchapteredM4B != 1 || healthResp.Summary.PathDrift != 1 || healthResp.Count != 1 {
+	if healthResp.Summary.TotalShelved != 2 || healthResp.Summary.MissingCover != 1 || healthResp.Summary.UnchapteredM4B != 1 || healthResp.Summary.MissingSeries != 1 || healthResp.Summary.SparseMetadata != 1 || healthResp.Summary.PathDrift != 1 || healthResp.Count != 1 {
 		t.Fatalf("unexpected /api/library/health response: %+v", healthResp)
 	}
 }

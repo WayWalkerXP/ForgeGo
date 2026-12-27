@@ -19,6 +19,7 @@ type LibraryHealthSummary struct {
 	NonM4B          int      `json:"non_m4b"`
 	UnchapteredM4B  int      `json:"unchaptered_m4b"`
 	MissingNarrator int      `json:"missing_narrator"`
+	MissingSeries   int      `json:"missing_series"`
 	SparseMetadata  int      `json:"sparse_metadata"`
 	PathDrift       int      `json:"path_drift"`
 	DriftedIDs      []string `json:"-"`
@@ -119,6 +120,7 @@ func (p *Pipeline) InspectLibraryHealth(ctx context.Context) (LibraryHealthSumma
 		NonM4B:          sqlCounts.NonM4B,
 		UnchapteredM4B:  sqlCounts.UnchapteredM4B,
 		MissingNarrator: sqlCounts.MissingNarrator,
+		MissingSeries:   sqlCounts.MissingSeries,
 		SparseMetadata:  sqlCounts.SparseMetadata,
 		DriftedIDs:      make([]string, 0),
 		AnyIssueIDs:     make([]string, 0),

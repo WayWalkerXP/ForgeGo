@@ -1,3 +1,11 @@
+{{define "health_unprobed_banner_inner"}}
+{{if gt . 0}}
+  <div class="health-unprobed-bar">
+    <span><strong>{{.}}</strong> shelved books need a quick <strong>Import / Sync Library</strong> pass to populate cover &amp; chapter health flags (existing files are not modified).</span>
+  </div>
+{{end}}
+{{end}}
+
 {{define "health_filter_chips_inner"}}
 {{range .}}
   <a class="health-chip {{if .Active}}active{{end}} {{if gt .Count 0}}has-count{{end}}"
@@ -207,11 +215,9 @@
     {{template "health_filter_chips_inner" .Health.Chips}}
   </div>
 
-  {{if gt .Health.Summary.UnprobedHealth 0}}
-    <div class="health-unprobed-bar">
-      <span><strong>{{.Health.Summary.UnprobedHealth}}</strong> shelved books need a quick <strong>Import / Sync Library</strong> pass to populate cover &amp; chapter health flags (existing files are not modified).</span>
-    </div>
-  {{end}}
+  <div id="health-unprobed-banner">
+    {{template "health_unprobed_banner_inner" .Health.Summary.UnprobedHealth}}
+  </div>
 
   <div class="table-wrap"
        hx-get="/ui/library/health/table"
