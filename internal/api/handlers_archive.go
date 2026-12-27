@@ -44,6 +44,7 @@ type archiveRowVM struct {
 	ShortID        string
 	BookTitle      string
 	BookAuthor     string
+	BookSeries     string
 	AudibleASIN    string
 
 	ShelvedExists  bool
@@ -799,6 +800,7 @@ func (s *Server) buildArchiveRowVM(e pipeline.ArchiveEntry) archiveRowVM {
 		vm.ShortID = shortID(b.ForgeID)
 		vm.BookTitle = bookDisplayName(b)
 		vm.BookAuthor = b.Author
+		vm.BookSeries = b.Series
 		vm.AudibleASIN = b.AudibleASIN
 
 		if e.ShelvedExists {
@@ -1150,8 +1152,24 @@ func sortArchiveRows(rows []archiveRowVM, sortBy, sortDir string) {
 				return rows[i].ArchiveBytes > rows[j].ArchiveBytes
 			}
 			return rows[i].ArchiveBytes < rows[j].ArchiveBytes
-		case "book":
-			return lessStr(rows[i].BookAuthor+" "+rows[i].BookTitle, rows[j].BookAuthor+" "+rows[j].BookTitle)
+		case "book", "title":
+			if cmp := store.CompareIgnoreArticleBlanksLast(rows[i].BookTitle, rows[j].BookTitle, desc); cmp != 0 {
+				return cmp < 0
+			}
+			ai := strings.ToLower(strings.TrimSpace(rows[i].BookAuthor))
+			aj := strings.ToLower(strings.TrimSpace(rows[j].BookAuthor))
+			if ai != aj {
+				return ai < aj
+			}
+			return strings.ToLower(rows[i].RelPath) < strings.ToLower(rows[j].RelPath)
+		case "series":
+			if cmp := store.CompareIgnoreArticleBlanksLast(rows[i].BookSeries, rows[j].BookSeries, desc); cmp != 0 {
+				return cmp < 0
+			}
+			if cmp := store.CompareIgnoreArticleBlanksLast(rows[i].BookTitle, rows[j].BookTitle, false); cmp != 0 {
+				return cmp < 0
+			}
+			return strings.ToLower(rows[i].RelPath) < strings.ToLower(rows[j].RelPath)
 		case "shelved":
 			return lessStr(rows[i].ShelvedLabel, rows[j].ShelvedLabel)
 		case "m4b":

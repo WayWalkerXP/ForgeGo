@@ -100,6 +100,7 @@
       <input id="book-search" type="text" name="q" value="{{.Series.Search}}" placeholder="Filter series or author… (/)" style="width: 210px;">
       <select id="series-sort" name="sort" title="Sort series list">
         <option value="name" {{if eq .Series.SortBy "name"}}selected{{end}}>Sort: Name A–Z</option>
+        <option value="name_desc" {{if eq .Series.SortBy "name_desc"}}selected{{end}}>Sort: Name Z–A</option>
         <option value="gaps" {{if eq .Series.SortBy "gaps"}}selected{{end}}>Sort: Most Gaps</option>
         <option value="owned" {{if eq .Series.SortBy "owned"}}selected{{end}}>Sort: Owned Count</option>
       </select>

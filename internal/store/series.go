@@ -36,7 +36,8 @@ type SeriesCounts struct {
 type SeriesFilter struct {
 	Status           string // "" / "all" | "watched" | "missing" | "has_gaps" | "complete" | "unnumbered_only"
 	Search           string // matches series name or any contributing author
-	SortBy           string // "" / "name" | "gaps" | "owned"
+	SortBy           string // "" / "name" | "name_desc" | "gaps" | "owned"
+	SortDir          string // "" / "asc" | "desc"
 	IncludeNovellas  bool
 	IncludeOmnibuses bool
 	IncludeIgnored   bool
@@ -274,7 +275,7 @@ WHERE disposition = 'shelved' AND TRIM(series) != ''`
 		filtered = append(filtered, sum)
 	}
 
-	sortSeriesSummaries(filtered, filter.SortBy)
+	sortSeriesSummaries(filtered, filter.SortBy, filter.SortDir)
 
 	matchedTotal := len(filtered)
 	if filter.Offset >= matchedTotal {
@@ -345,7 +346,7 @@ func (s *Store) GetSeriesDetailWithOptions(ctx context.Context, seriesKeyOrParam
 		subOrder   int
 		kindRank   int // 0=owned, 1=audible, 2=missing
 		covLen     int
-		titleLower string
+		titleRaw   string
 		tieID      string
 	}
 
@@ -371,7 +372,7 @@ func (s *Store) GetSeriesDetailWithOptions(ctx context.Context, seriesKeyOrParam
 			subOrder:   seq.SubOrder,
 			kindRank:   0,
 			covLen:     len(seq.CoveredInts),
-			titleLower: strings.ToLower(strings.TrimSpace(b.Title)),
+			titleRaw:   b.Title,
 			tieID:      b.ForgeID,
 		})
 	}
@@ -393,7 +394,7 @@ func (s *Store) GetSeriesDetailWithOptions(ctx context.Context, seriesKeyOrParam
 			subOrder:   ae.seq.SubOrder,
 			kindRank:   1,
 			covLen:     len(ae.seq.CoveredInts),
-			titleLower: strings.ToLower(strings.TrimSpace(ae.entry.Title)),
+			titleRaw:   ae.entry.Title,
 			tieID:      ae.entry.ASIN,
 		})
 	}
@@ -433,8 +434,8 @@ func (s *Store) GetSeriesDetailWithOptions(ctx context.Context, seriesKeyOrParam
 		if a.covLen != b.covLen {
 			return a.covLen < b.covLen
 		}
-		if a.titleLower != b.titleLower {
-			return a.titleLower < b.titleLower
+		if cmp := CompareIgnoreArticle(a.titleRaw, b.titleRaw); cmp != 0 {
+			return cmp < 0
 		}
 		return a.tieID < b.tieID
 	})
@@ -959,8 +960,9 @@ func seriesMatchesSearch(sum SeriesSummary, qLower string) bool {
 	return false
 }
 
-func sortSeriesSummaries(list []SeriesSummary, sortBy string) {
-	switch strings.ToLower(strings.TrimSpace(sortBy)) {
+func sortSeriesSummaries(list []SeriesSummary, sortBy, sortDir string) {
+	sb := strings.ToLower(strings.TrimSpace(sortBy))
+	switch sb {
 	case "gaps":
 		sort.Slice(list, func(i, j int) bool {
 			gi := list[i].GapCount + list[i].AudibleMissingCount + list[i].AudibleUpcomingCount
@@ -971,7 +973,10 @@ func sortSeriesSummaries(list []SeriesSummary, sortBy string) {
 			if list[i].OwnedCount != list[j].OwnedCount {
 				return list[i].OwnedCount > list[j].OwnedCount
 			}
-			return strings.ToLower(list[i].DisplayName) < strings.ToLower(list[j].DisplayName)
+			if cmp := CompareIgnoreArticle(list[i].DisplayName, list[j].DisplayName); cmp != 0 {
+				return cmp < 0
+			}
+			return list[i].SeriesKey < list[j].SeriesKey
 		})
 	case "owned":
 		sort.Slice(list, func(i, j int) bool {
@@ -981,13 +986,22 @@ func sortSeriesSummaries(list []SeriesSummary, sortBy string) {
 			if list[i].GapCount != list[j].GapCount {
 				return list[i].GapCount > list[j].GapCount
 			}
-			return strings.ToLower(list[i].DisplayName) < strings.ToLower(list[j].DisplayName)
+			if cmp := CompareIgnoreArticle(list[i].DisplayName, list[j].DisplayName); cmp != 0 {
+				return cmp < 0
+			}
+			return list[i].SeriesKey < list[j].SeriesKey
 		})
 	default:
+		desc := sb == "name_desc" || strings.EqualFold(strings.TrimSpace(sortDir), "desc")
 		sort.Slice(list, func(i, j int) bool {
-			li, lj := strings.ToLower(list[i].DisplayName), strings.ToLower(list[j].DisplayName)
-			if li != lj {
-				return li < lj
+			if cmp := CompareIgnoreArticle(list[i].DisplayName, list[j].DisplayName); cmp != 0 {
+				if desc {
+					return cmp > 0
+				}
+				return cmp < 0
+			}
+			if desc {
+				return list[i].SeriesKey > list[j].SeriesKey
 			}
 			return list[i].SeriesKey < list[j].SeriesKey
 		})

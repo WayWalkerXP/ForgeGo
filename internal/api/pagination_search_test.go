@@ -238,3 +238,184 @@ func TestUI_KeysButtonReplacesInlineShortcutHints(t *testing.T) {
 		}
 	}
 }
+
+func TestUI_ArticleIgnoringSortAcrossViewsAndPages(t *testing.T) {
+	t.Parallel()
+
+	fx := newTestFixture(t)
+	ctx := context.Background()
+
+	// Seed 252 Library books ("Middle Book 001".."Middle Book 252") plus article-prefixed
+	// books that MUST cross page boundaries when leading articles are ignored.
+	for i := 1; i <= 252; i++ {
+		id := fmt.Sprintf("01920000-0000-7000-8000-3000000%05d", i)
+		if _, err := fx.store.CreateBook(ctx, store.Book{
+			ForgeID:      id,
+			RelativePath: fmt.Sprintf("lib/mid_%03d.m4b", i),
+			Disposition:  store.DispositionShelved,
+			Author:       "Mid Author",
+			Title:        fmt.Sprintf("Middle Book %03d", i),
+			Series:       fmt.Sprintf("Middle Series %03d", i),
+			SeriesIndex:  "1",
+			Narrator:     "Mid Narrator",
+			Format:       "m4b",
+		}); err != nil {
+			t.Fatalf("CreateBook mid %d: %v", i, err)
+		}
+	}
+
+	specials := []struct {
+		id     string
+		title  string
+		series string
+		disp   store.Disposition
+	}{
+		{"01920000-0000-7000-8000-310000000001", "The Aaron Chronology", "The Aaron Cycle", store.DispositionShelved},
+		{"01920000-0000-7000-8000-310000000002", "An Alpha Beginning", "An Alpha Saga", store.DispositionShelved},
+		{"01920000-0000-7000-8000-310000000003", "A Zebra Tail", "A Zebra Run", store.DispositionShelved},
+		{"01920000-0000-7000-8000-310000000004", "Stand", "Stand", store.DispositionShelved},
+		{"01920000-0000-7000-8000-310000000005", "The Stand", "The Stand", store.DispositionShelved},
+		// Incoming rows to verify Incoming sort by Title.
+		{"01920000-0000-7000-8000-320000000001", "The Martian", "The Martian", store.DispositionIncoming},
+		{"01920000-0000-7000-8000-320000000002", "An Echo of Things to Come", "Licanius", store.DispositionIncoming},
+		{"01920000-0000-7000-8000-320000000003", "Zeta Dawn", "Zeta", store.DispositionIncoming},
+	}
+	for i, sp := range specials {
+		if _, err := fx.store.CreateBook(ctx, store.Book{
+			ForgeID:      sp.id,
+			RelativePath: fmt.Sprintf("special/book_%02d.m4b", i+1),
+			Disposition:  sp.disp,
+			Author:       "Special Author",
+			Title:        sp.title,
+			Series:       sp.series,
+			SeriesIndex:  "1",
+			Narrator:     "", // blank narrator so shelved specials also surface in Library -> Health
+			Format:       "m4b",
+		}); err != nil {
+			t.Fatalf("CreateBook special %s: %v", sp.title, err)
+		}
+	}
+
+	// 1. Library -> All Books across page 1 and page 2:
+	// In title ASC, "The Aaron Chronology" ("aaron...") & "An Alpha Beginning" ("alpha...") MUST be on page 1,
+	// while "A Zebra Tail" ("zebra...") MUST fall onto page 2!
+	libP1 := httptest.NewRecorder()
+	fx.srv.Handler().ServeHTTP(libP1, httptest.NewRequest(http.MethodGet, "/ui/books/table?sort=title&dir=asc&page=1", nil))
+	if libP1.Code != http.StatusOK {
+		t.Fatalf("Library title asc p1 status=%d", libP1.Code)
+	}
+	libP1Body := libP1.Body.String()
+	if !strings.Contains(libP1Body, "The Aaron Chronology") || !strings.Contains(libP1Body, "An Alpha Beginning") {
+		t.Errorf("Library title asc p1 missing article-stripped early titles")
+	}
+	if strings.Contains(libP1Body, "A Zebra Tail") {
+		t.Errorf("Library title asc p1 should NOT contain 'A Zebra Tail' (should sort under Z on page 2)")
+	}
+	if strings.Index(libP1Body, "The Aaron Chronology") > strings.Index(libP1Body, "An Alpha Beginning") {
+		t.Errorf("expected 'The Aaron Chronology' before 'An Alpha Beginning'")
+	}
+
+	libP2 := httptest.NewRecorder()
+	fx.srv.Handler().ServeHTTP(libP2, httptest.NewRequest(http.MethodGet, "/ui/books/table?sort=title&dir=asc&page=2", nil))
+	libP2Body := libP2.Body.String()
+	if !strings.Contains(libP2Body, "A Zebra Tail") {
+		t.Errorf("Library title asc p2 missing 'A Zebra Tail'")
+	}
+	if strings.Index(libP2Body, `data-row="01920000-0000-7000-8000-310000000004"`) > strings.Index(libP2Body, `data-row="01920000-0000-7000-8000-310000000005"`) {
+		t.Errorf("Library title asc p2 expected 'Stand' before 'The Stand'")
+	}
+
+	// In series DESC page 1, "A Zebra Run" ("zebra...") MUST come first, followed by "The Stand" before "Stand"!
+	libSerDesc := httptest.NewRecorder()
+	fx.srv.Handler().ServeHTTP(libSerDesc, httptest.NewRequest(http.MethodGet, "/ui/books/table?sort=series&dir=desc&page=1", nil))
+	serDescBody := libSerDesc.Body.String()
+	idxZebra := strings.Index(serDescBody, "A Zebra Run")
+	idxTheStand := strings.Index(serDescBody, `data-row="01920000-0000-7000-8000-310000000005"`)
+	idxStand := strings.Index(serDescBody, `data-row="01920000-0000-7000-8000-310000000004"`)
+	if !(idxZebra >= 0 && idxZebra < idxTheStand && idxTheStand < idxStand) {
+		t.Errorf("Library series desc p1 order mismatch: zebra=%d theStand=%d stand=%d", idxZebra, idxTheStand, idxStand)
+	}
+
+	// 2. Library -> Health (missing_narrator has our 5 shelved specials): verify Title ASC and Series DESC.
+	hAsc := httptest.NewRecorder()
+	fx.srv.Handler().ServeHTTP(hAsc, httptest.NewRequest(http.MethodGet, "/ui/library/health/table?issue=missing_narrator&sort=title&dir=asc", nil))
+	if hAsc.Code != http.StatusOK {
+		t.Fatalf("Health table title asc status=%d", hAsc.Code)
+	}
+	hAscBody := hAsc.Body.String()
+	if !(strings.Index(hAscBody, "The Aaron Chronology") < strings.Index(hAscBody, "An Alpha Beginning") &&
+		strings.Index(hAscBody, "An Alpha Beginning") < strings.Index(hAscBody, "A Zebra Tail")) {
+		t.Errorf("Health title asc order mismatch")
+	}
+
+	// 3. Library -> Series: verify Name A-Z (page 1/2), Name Z-A (via sort=name_desc and sort=name&dir=desc), and REST API.
+	serPage := httptest.NewRecorder()
+	fx.srv.Handler().ServeHTTP(serPage, httptest.NewRequest(http.MethodGet, "/library?lens=series&sort=name&dir=desc", nil))
+	if serPage.Code != http.StatusOK || !strings.Contains(serPage.Body.String(), "Sort: Name Z–A") {
+		t.Fatalf("GET /library?lens=series&sort=name&dir=desc failed or missing Z-A option")
+	}
+	serPageBody := serPage.Body.String()
+	if !(strings.Index(serPageBody, "A Zebra Run") < strings.Index(serPageBody, "The Stand") &&
+		strings.Index(serPageBody, "The Stand") < strings.Index(serPageBody, `data-series-key="stand"`)) {
+		t.Errorf("Series lens Z-A order mismatch")
+	}
+
+	serAPIDesc := httptest.NewRecorder()
+	fx.srv.Handler().ServeHTTP(serAPIDesc, httptest.NewRequest(http.MethodGet, "/api/library/series?sort=name&dir=desc&limit=3&offset=0", nil))
+	if serAPIDesc.Code != http.StatusOK {
+		t.Fatalf("GET /api/library/series desc status=%d", serAPIDesc.Code)
+	}
+	var serResp struct {
+		Series []store.SeriesSummary `json:"series"`
+	}
+	if err := json.Unmarshal(serAPIDesc.Body.Bytes(), &serResp); err != nil {
+		t.Fatalf("decode /api/library/series: %v", err)
+	}
+	if len(serResp.Series) != 3 ||
+		serResp.Series[0].DisplayName != "A Zebra Run" ||
+		serResp.Series[1].DisplayName != "The Stand" ||
+		serResp.Series[2].DisplayName != "Stand" {
+		t.Fatalf("unexpected /api/library/series desc top 3: %+v", serResp.Series)
+	}
+
+	// 4. Incoming title ASC: "An Echo of Things to Come" ("echo") < "The Martian" ("martian") < "Zeta Dawn" ("zeta").
+	incRec := httptest.NewRecorder()
+	fx.srv.Handler().ServeHTTP(incRec, httptest.NewRequest(http.MethodGet, "/ui/incoming/table?sort=title&dir=asc", nil))
+	if incRec.Code != http.StatusOK {
+		t.Fatalf("Incoming title asc status=%d", incRec.Code)
+	}
+	incBody := incRec.Body.String()
+	if !(strings.Index(incBody, "An Echo of Things to Come") < strings.Index(incBody, "The Martian") &&
+		strings.Index(incBody, "The Martian") < strings.Index(incBody, "Zeta Dawn")) {
+		t.Errorf("Incoming title asc order mismatch")
+	}
+
+	// 5. Holding table sort=book (Shelved Book column) ignores leading articles on BookTitle.
+	for _, item := range []struct {
+		file    string
+		forgeID string
+	}{
+		{"a_zebra_orig.mp3", "01920000-0000-7000-8000-310000000003"}, // "A Zebra Tail"
+		{"the_aaron_orig.mp3", "01920000-0000-7000-8000-310000000001"}, // "The Aaron Chronology"
+	} {
+		dir := filepath.Join(fx.cfg.Paths.ArchiveDir, strings.TrimSuffix(item.file, ".mp3"))
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatalf("mkdir holding: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, item.file), []byte("audio"), 0o644); err != nil {
+			t.Fatalf("write holding audio: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, ".forge_id"), []byte(item.forgeID+"\n"), 0o644); err != nil {
+			t.Fatalf("write holding .forge_id: %v", err)
+		}
+	}
+	holdRec := httptest.NewRecorder()
+	fx.srv.Handler().ServeHTTP(holdRec, httptest.NewRequest(http.MethodGet, "/ui/archive/table?sort=book&dir=asc", nil))
+	if holdRec.Code != http.StatusOK {
+		t.Fatalf("Holding sort=book asc status=%d", holdRec.Code)
+	}
+	holdBody := holdRec.Body.String()
+	if strings.Index(holdBody, "The Aaron Chronology") > strings.Index(holdBody, "A Zebra Tail") {
+		t.Errorf("Holding sort=book asc should place 'The Aaron Chronology' before 'A Zebra Tail'")
+	}
+}

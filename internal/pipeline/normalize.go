@@ -213,6 +213,7 @@ func (p *Pipeline) ListLibraryEntities(ctx context.Context, kind store.EntityKin
 	}
 
 	// Sort variant groups first (largest group book count first), then alphabetical singletons.
+	// Series entities ignore leading English articles ("A", "An", "The"); Authors and Narrators do not.
 	sort.Slice(allGroups, func(i, j int) bool {
 		vi := len(allGroups[i].members) > 1
 		vj := len(allGroups[j].members) > 1
@@ -221,6 +222,11 @@ func (p *Pipeline) ListLibraryEntities(ctx context.Context, kind store.EntityKin
 		}
 		if vi && allGroups[i].totalCnt != allGroups[j].totalCnt {
 			return allGroups[i].totalCnt > allGroups[j].totalCnt
+		}
+		if kind == store.EntitySeries {
+			if cmp := store.CompareIgnoreArticle(allGroups[i].suggested, allGroups[j].suggested); cmp != 0 {
+				return cmp < 0
+			}
 		}
 		return allGroups[i].key < allGroups[j].key
 	})

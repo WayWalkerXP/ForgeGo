@@ -177,3 +177,93 @@ func TestStage5_StoreSeriesAggregationGapsFilteringSortingAndDetail(t *testing.T
 		t.Errorf("item[2] = %+v, want Edgedancer (#1.5)", detWithNov.Items[2])
 	}
 }
+
+func TestStore_ListSeriesArticleIgnoringSortAscDescAndPagination(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "series_article_sort.sqlite3"))
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	for _, name := range []string{
+		"The Expanse",
+		"A Pattern of Shadow and Light",
+		"An Echo of Fate",
+		"A-Team Chronicles",
+		"Anubis Rising",
+		"Stand",
+		"The Stand",
+		"Cradle",
+	} {
+		seedSeriesBook(t, st, store.Book{Author: "Author", Title: name + " 1", Series: name, SeriesIndex: "1"})
+	}
+
+	wantAsc := []string{
+		"A-Team Chronicles",
+		"Anubis Rising",
+		"Cradle",
+		"An Echo of Fate",
+		"The Expanse",
+		"A Pattern of Shadow and Light",
+		"Stand",
+		"The Stand",
+	}
+	wantDesc := []string{
+		"The Stand",
+		"Stand",
+		"A Pattern of Shadow and Light",
+		"The Expanse",
+		"An Echo of Fate",
+		"Cradle",
+		"Anubis Rising",
+		"A-Team Chronicles",
+	}
+
+	ascList, _, _, err := st.ListSeries(ctx, store.SeriesFilter{SortBy: "name"})
+	if err != nil {
+		t.Fatalf("ListSeries asc: %v", err)
+	}
+	gotAsc := make([]string, len(ascList))
+	for i, s := range ascList {
+		gotAsc[i] = s.DisplayName
+		// Verify SeriesKey is NEVER mutated by article-stripping sort.
+		if s.DisplayName == "The Expanse" && s.SeriesKey != "the expanse" {
+			t.Errorf("The Expanse SeriesKey = %q, want %q", s.SeriesKey, "the expanse")
+		}
+	}
+	if !reflect.DeepEqual(gotAsc, wantAsc) {
+		t.Fatalf("ListSeries asc = %v, want %v", gotAsc, wantAsc)
+	}
+
+	for _, flt := range []store.SeriesFilter{
+		{SortBy: "name", SortDir: "desc"},
+		{SortBy: "name_desc"},
+	} {
+		descList, _, _, err := st.ListSeries(ctx, flt)
+		if err != nil {
+			t.Fatalf("ListSeries desc (%+v): %v", flt, err)
+		}
+		gotDesc := make([]string, len(descList))
+		for i, s := range descList {
+			gotDesc[i] = s.DisplayName
+		}
+		if !reflect.DeepEqual(gotDesc, wantDesc) {
+			t.Fatalf("ListSeries desc (%+v) = %v, want %v", flt, gotDesc, wantDesc)
+		}
+	}
+
+	// Verify pagination slices stay consistent with article-ignoring order.
+	p1, _, _, err := st.ListSeries(ctx, store.SeriesFilter{SortBy: "name", Limit: 3, Offset: 0})
+	if err != nil {
+		t.Fatalf("ListSeries p1: %v", err)
+	}
+	p2, _, _, err := st.ListSeries(ctx, store.SeriesFilter{SortBy: "name", Limit: 3, Offset: 3})
+	if err != nil {
+		t.Fatalf("ListSeries p2: %v", err)
+	}
+	if len(p1) != 3 || len(p2) != 3 || p1[2].DisplayName != "Cradle" || p2[0].DisplayName != "An Echo of Fate" || p2[1].DisplayName != "The Expanse" {
+		t.Errorf("unexpected paginated series order: p1=%v p2=%v", p1, p2)
+	}
+}

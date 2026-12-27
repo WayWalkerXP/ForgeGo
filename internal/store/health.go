@@ -200,13 +200,17 @@ func (s *Store) ListDistinctShelvedEntities(ctx context.Context, kind EntityKind
 	if err != nil {
 		return nil, err
 	}
+	orderExpr := fmt.Sprintf("LOWER(TRIM(%s)) ASC, TRIM(%s) ASC", col, col)
+	if kind == EntitySeries {
+		orderExpr = fmt.Sprintf("%s ASC, TRIM(%s) COLLATE NOCASE ASC, TRIM(%s) ASC", sqlSortIgnoreArticle(col), col, col)
+	}
 	query := fmt.Sprintf(
 		`SELECT TRIM(%s) AS name, COUNT(*) AS cnt
 		FROM books
 		WHERE disposition = 'shelved' AND TRIM(%s) != ''
 		GROUP BY TRIM(%s)
-		ORDER BY LOWER(TRIM(%s)) ASC, TRIM(%s) ASC`,
-		col, col, col, col, col,
+		ORDER BY %s`,
+		col, col, col, orderExpr,
 	)
 	rows, err := s.readDB.QueryContext(ctx, query)
 	if err != nil {
@@ -261,8 +265,10 @@ func (s *Store) ListShelvedBooksByEntityValues(ctx context.Context, kind EntityK
 	query := fmt.Sprintf(
 		`SELECT %s FROM books
 		WHERE disposition = 'shelved' AND TRIM(%s) IN (%s)
-		ORDER BY LOWER(author) ASC, LOWER(series) ASC, CAST(series_index AS REAL) ASC, LOWER(title) ASC, forge_id ASC`,
+		ORDER BY LOWER(author) ASC, %s ASC, TRIM(series) COLLATE NOCASE ASC, CAST(series_index AS REAL) ASC, %s ASC, TRIM(title) COLLATE NOCASE ASC, forge_id ASC`,
 		bookColumns, col, strings.Join(placeholders, ","),
+		sqlSortIgnoreArticle("series"),
+		sqlSortIgnoreArticle("title"),
 	)
 	rows, err := s.readDB.QueryContext(ctx, query, args...)
 	if err != nil {

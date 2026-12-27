@@ -1989,7 +1989,10 @@ func (s *Server) queryIncomingRows(ctx context.Context, search, searchField, sta
 		desc := strings.EqualFold(sortDir, "desc")
 		sort.SliceStable(allRows, func(i, j int) bool {
 			if allRows[i].StatusLabel == allRows[j].StatusLabel {
-				return strings.ToLower(allRows[i].Title) < strings.ToLower(allRows[j].Title)
+				if cmp := store.CompareIgnoreArticleBlanksLast(allRows[i].Title, allRows[j].Title, false); cmp != 0 {
+					return cmp < 0
+				}
+				return allRows[i].ForgeID < allRows[j].ForgeID
 			}
 			if desc {
 				return allRows[i].StatusLabel > allRows[j].StatusLabel
