@@ -146,14 +146,41 @@ func (s *Server) handleAudioStream(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "failed to look up book", http.StatusInternalServerError)
 		return
 	}
-	audioPath, err := s.resolveBookAudioFile(book)
-	if err != nil {
-		http.NotFound(w, r)
-		return
+
+	var audioPath string
+	trackRel := strings.TrimSpace(r.URL.Query().Get("track"))
+	if trackRel == "" {
+		trackRel = strings.TrimSpace(r.URL.Query().Get("rel_path"))
 	}
+	if trackRel != "" {
+		bookPath, resolveErr := s.resolveBookFilePath(book)
+		if resolveErr != nil {
+			http.NotFound(w, r)
+			return
+		}
+		validated, _, trackErr := pipeline.ResolveBookTrackFile(bookPath, trackRel)
+		if trackErr != nil {
+			if errors.Is(trackErr, pipeline.ErrInvalidTrackPath) {
+				http.Error(w, "invalid track path", http.StatusBadRequest)
+				return
+			}
+			http.NotFound(w, r)
+			return
+		}
+		audioPath = validated
+	} else {
+		audioPath, err = s.resolveBookAudioFile(book)
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+	}
+
 	switch strings.ToLower(filepath.Ext(audioPath)) {
 	case ".m4b", ".m4a":
 		w.Header().Set("Content-Type", "audio/mp4")
+	case ".aac":
+		w.Header().Set("Content-Type", "audio/aac")
 	}
 	http.ServeFile(w, r, audioPath)
 }

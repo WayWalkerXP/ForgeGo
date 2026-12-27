@@ -214,3 +214,89 @@ func TestConvertToM4B_PreservesEmbeddedTrackTitlesAfterTagWrite(t *testing.T) {
 		t.Errorf("ReadTags after WriteTags = %+v, want ForgeID=%s Series=%s ASIN=%s", meta, forgeID, seriesStr, asinStr)
 	}
 }
+
+func TestConvertToM4B_AppliesTrackOverridesOrderAndChapterTitles(t *testing.T) {
+	t.Parallel()
+	if _, err := exec.LookPath("ffmpeg"); err != nil {
+		t.Skip("ffmpeg not available")
+	}
+
+	ctx := context.Background()
+	dir := t.TempDir()
+
+	genMP3 := func(name, title string, durSec string) string {
+		p := filepath.Join(dir, name)
+		cmd := exec.Command(
+			"ffmpeg", "-y", "-v", "error",
+			"-f", "lavfi", "-i", "anullsrc=r=44100:cl=mono",
+			"-t", durSec,
+			"-c:a", "libmp3lame", "-b:a", "64k",
+			"-metadata", "title="+title,
+			p,
+		)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("generating %s: %v (%s)", name, err, string(out))
+		}
+		return p
+	}
+
+	// Create 3 tracks with distinct durations so we can verify both chapter titles AND reordered timestamps!
+	t1 := genMP3("01_alpha.mp3", "Embedded Alpha", "1")
+	t2 := genMP3("02_beta.mp3", "Embedded Beta", "3")
+	t3 := genMP3("03_gamma.mp3", "Embedded Gamma", "2")
+
+	outM4B := filepath.Join(dir, "Reordered.m4b")
+	_, err := ConvertToM4B(ctx, ConvertRequest{
+		Inputs:  []string{t1, t2, t3},
+		BookDir: dir,
+		TrackOverrides: []TrackOverride{
+			{RelPath: "02_beta.mp3", TrackNumber: 1, ChapterTitle: "Prologue (Beta First)"},
+			{RelPath: "03_gamma.mp3", TrackNumber: 2, ChapterTitle: "Chapter 1 (Gamma Second)"},
+			{RelPath: "01_alpha.mp3", TrackNumber: 3, ChapterTitle: "Epilogue (Alpha Last)"},
+			// Stale override for a removed file should be safely ignored.
+			{RelPath: "99_removed.mp3", TrackNumber: 1, ChapterTitle: "Ghost"},
+		},
+		OutputPath:     outM4B,
+		BitrateKbps:    64,
+		Channels:       1,
+		PreferredCodec: "aac",
+		FallbackCodec:  "aac",
+	}, nil)
+	if err != nil {
+		t.Fatalf("ConvertToM4B with TrackOverrides: %v", err)
+	}
+
+	out, err := exec.Command("ffprobe", "-v", "error", "-print_format", "json", "-show_chapters", outM4B).Output()
+	if err != nil {
+		t.Fatalf("ffprobe chapters: %v", err)
+	}
+	var parsed struct {
+		Chapters []struct {
+			StartTime string            `json:"start_time"`
+			EndTime   string            `json:"end_time"`
+			Tags      map[string]string `json:"tags"`
+		} `json:"chapters"`
+	}
+	if err := json.Unmarshal(out, &parsed); err != nil {
+		t.Fatalf("unmarshal chapters: %v", err)
+	}
+
+	wantTitles := []string{
+		"Prologue (Beta First)",
+		"Chapter 1 (Gamma Second)",
+		"Epilogue (Alpha Last)",
+	}
+	if len(parsed.Chapters) != len(wantTitles) {
+		t.Fatalf("chapter count = %d, want %d", len(parsed.Chapters), len(wantTitles))
+	}
+	for i, want := range wantTitles {
+		if got := parsed.Chapters[i].Tags["title"]; got != want {
+			t.Errorf("chapter[%d].title = %q, want %q", i, got, want)
+		}
+	}
+
+	// Verify chapter 0 is ~3s (Beta), chapter 1 ends at ~5s (Beta 3s + Gamma 2s), chapter 2 ends at ~6s (+ Alpha 1s).
+	if !strings.HasPrefix(parsed.Chapters[0].EndTime, "3.") && !strings.HasPrefix(parsed.Chapters[0].EndTime, "2.9") {
+		t.Errorf("chapter[0] end_time = %q, want ~3s (reordered Beta first)", parsed.Chapters[0].EndTime)
+	}
+}

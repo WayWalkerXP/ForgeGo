@@ -173,7 +173,7 @@ func PatchFromMetadata(target Metadata) TagPatch {
 	return p
 }
 
-// ReadTags reads normalized book metadata from M4B/MP4, MP3, FLAC, or OGG files.
+// ReadTags reads normalized book metadata from M4B/MP4, MP3, FLAC, OGG/Opus, or AAC files.
 func ReadTags(ctx context.Context, path string) (Metadata, error) {
 	switch extKind(path) {
 	case "mp4":
@@ -182,7 +182,7 @@ func ReadTags(ctx context.Context, path string) (Metadata, error) {
 		return readMP3Tags(path)
 	case "flac":
 		return readFLACTags(path)
-	case "ogg":
+	case "ogg", "aac":
 		return readOGGTags(ctx, path)
 	default:
 		return Metadata{}, fmt.Errorf("%w: %q", identity.ErrUnsupportedFormat, filepath.Ext(path))
@@ -244,6 +244,8 @@ func extKind(path string) string {
 		return "flac"
 	case ".ogg", ".oga", ".opus":
 		return "ogg"
+	case ".aac":
+		return "aac"
 	default:
 		return ""
 	}

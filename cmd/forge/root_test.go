@@ -53,17 +53,17 @@ paths:
 		{
 			name:       "version command",
 			args:       []string{"version"},
-			wantSubstr: "forge 0.1-b",
+			wantSubstr: "forge 0.2-b",
 		},
 		{
 			name:       "version flag",
 			args:       []string{"--version"},
-			wantSubstr: "forge 0.1-b",
+			wantSubstr: "forge 0.2-b",
 		},
 		{
 			name:       "cli status initializes db in WAL mode (local)",
 			args:       []string{"cli", "status", "--local", "--config", cfgPath},
-			wantSubstr: "journal_mode=wal, schema=v8",
+			wantSubstr: "journal_mode=wal, schema=v9",
 		},
 		{
 			name:       "cli scan empty incoming dir (local)",

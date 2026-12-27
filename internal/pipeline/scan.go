@@ -20,6 +20,7 @@ var (
 		".ogg":  {},
 		".oga":  {},
 		".opus": {},
+		".aac":  {},
 	}
 
 	inProgressStemRe = regexp.MustCompile(`(?i)\.(tmp|part|partial|forge-tmp)$`)
@@ -47,10 +48,20 @@ func IsAudioFile(path string) bool {
 	return ok
 }
 
+// IsUploadTempFile reports whether path matches ForgeGo's in-flight upload
+// staging pattern (.upload-*.part) or ends with a .part temporary suffix.
+func IsUploadTempFile(path string) bool {
+	base := strings.ToLower(filepath.Base(path))
+	return strings.HasPrefix(base, ".upload-") || strings.HasSuffix(base, ".part")
+}
+
 // IsInProgress reports whether path looks like a hidden or in-flight temporary file.
 func IsInProgress(path string) bool {
 	base := filepath.Base(path)
-	if strings.HasPrefix(base, ".") {
+	if strings.HasPrefix(base, ".") || IsUploadTempFile(base) {
+		return true
+	}
+	if inProgressStemRe.MatchString(base) {
 		return true
 	}
 	ext := filepath.Ext(base)

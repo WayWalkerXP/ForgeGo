@@ -37,7 +37,23 @@
     {{if .Author}}{{.Author}}{{else}}<span class="muted"><em>(missing author)</em></span>{{end}}
   </td>
   <td class="col-title" title="{{if .Title}}{{.Title}}{{else}}{{.FilenameHint}}{{end}}{{if .ShelfSuffix}} {{.ShelfSuffix}}{{end}}">
-    {{if .Title}}{{.Title}}{{else}}<span class="muted"><em>{{.FilenameHint}}</em></span>{{end}}{{if .ShelfSuffix}}<span class="muted" style="font-size:11px;margin-left:4px;" title="Shelf folder disambiguator">{{.ShelfSuffix}}</span>{{end}}
+    {{if .IsMultiTrackFolder}}
+      <div class="title-tracks-cell">
+        <button type="button"
+                class="title-tracks-link"
+                onclick="forgeRememberSelection('{{.ForgeID}}')"
+                hx-get="/ui/incoming/{{.ForgeID}}/tracks"
+                hx-target="#modal-root"
+                hx-swap="innerHTML"
+                title="Edit track order &amp; chapter titles ({{.TrackCount}} tracks{{if .HasTrackOverrides}}, customized{{end}})">
+          <span class="title-tracks-text">{{if .Title}}{{.Title}}{{else}}<span class="muted"><em>{{.FilenameHint}}</em></span>{{end}}</span>
+          <span class="pill pill-tracks {{if .HasTrackOverrides}}is-edited{{end}}">{{.TrackCount}} tracks</span>
+        </button>
+        {{if .ShelfSuffix}}<span class="muted" style="font-size:11px;flex-shrink:0;" title="Shelf folder disambiguator">{{.ShelfSuffix}}</span>{{end}}
+      </div>
+    {{else}}
+      {{if .Title}}{{.Title}}{{else}}<span class="muted"><em>{{.FilenameHint}}</em></span>{{end}}{{if .ShelfSuffix}}<span class="muted" style="font-size:11px;margin-left:4px;" title="Shelf folder disambiguator">{{.ShelfSuffix}}</span>{{end}}
+    {{end}}
   </td>
   <td class="col-series" title="{{.SeriesDisplay}}">{{.SeriesDisplay}}</td>
   <td class="col-fmt">{{.Format}}</td>

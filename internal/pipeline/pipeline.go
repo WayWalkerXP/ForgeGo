@@ -76,6 +76,9 @@ type Pipeline struct {
 	store  *store.Store
 	logger *slog.Logger
 
+	scanMu   sync.Mutex
+	uploadMu sync.Mutex
+
 	archMu         sync.Mutex
 	archMatchCache map[string]cachedArchiveMatch
 }
@@ -609,8 +612,17 @@ func (p *Pipeline) processCandidate(ctx context.Context, cand Candidate, opts Ru
 			bitrate = min(max(64, srcKbps), maxAAC)
 		}
 
+		var trackOverrides []media.TrackOverride
+		var bookDir string
+		if cand.IsFolder && len(cand.Files) > 1 {
+			bookDir = cand.Path
+			trackOverrides = p.reconcileIncomingTrackOverridesForConvert(ctx, forgeID, cand.Path, cand.Files)
+		}
+
 		convRes, err := media.ConvertToM4B(ctx, media.ConvertRequest{
 			Inputs:           cand.Files,
+			BookDir:          bookDir,
+			TrackOverrides:   trackOverrides,
 			OutputPath:       outPath,
 			BitrateKbps:      bitrate,
 			Channels:         channels,
@@ -809,6 +821,7 @@ func (p *Pipeline) processCandidate(ctx context.Context, cand Candidate, opts Ru
 			return res
 		}
 		p.cleanupStagedCoverArtifacts(ctx, forgeID)
+		_ = p.store.DeleteIncomingTrackOverrides(ctx, forgeID)
 		workingPath = shelvedPath
 		res.Shelved = true
 		res.OperationIDs = append(res.OperationIDs, shelveOp.ID)

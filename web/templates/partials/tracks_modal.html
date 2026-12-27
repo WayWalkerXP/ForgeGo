@@ -1,0 +1,106 @@
+{{define "tracks_modal"}}
+<div class="modal-backdrop" onclick="if (event.target === this) forgeCloseModal()">
+  <div class="modal-dialog modal-dialog-tracks" role="dialog" aria-modal="true" aria-labelledby="tracks-modal-title" data-forge-id="{{.Book.ForgeID}}">
+    <div class="modal-header">
+      <div>
+        <h2 id="tracks-modal-title" class="modal-title">Track &amp; Chapter Editor — {{.DisplayTitle}}</h2>
+        <div class="muted" style="font-size: 11px;">
+          FORGE_ID <span title="{{.Book.ForgeID}}">{{.ShortID}}</span>
+          · Folder: <span title="{{.Book.RelativePath}}">{{.FolderName}}</span>
+          · <strong>{{.TrackCount}} tracks</strong>
+          · Total runtime: <strong>{{.DurationDisplay}}</strong>
+          {{if .HasOverrides}}· <span style="color:var(--aqua);">Staged overrides active</span>{{end}}
+        </div>
+      </div>
+      <div class="modal-header-actions">
+        <button type="button" class="btn btn-xs" onclick="forgeCloseModal()" title="Close (Esc)">✕</button>
+      </div>
+    </div>
+
+    <div class="tracks-helper-bar">
+      <div class="tracks-helper-buttons">
+        <button type="button" class="btn btn-xs" onclick="forgeTracksAutoNumber(this)" title="Sort by natural filename order and number Track # 1..N">Auto-number 1..N</button>
+        <button type="button" class="btn btn-xs" onclick="forgeTracksFillFromFilenames(this)" title="Fill chapter titles from filenames, stripping leading track numbers and extensions">Fill titles from filenames</button>
+        <button type="button" class="btn btn-xs" onclick="forgeTracksNumberChapters(this)" title="Sort by current Track # and set chapter titles to Chapter 1..N">Number as Chapter 1..N</button>
+        <button type="button" class="btn btn-xs" onclick="forgeTracksResetDetected(this)" title="Restore natural filename order and probed embedded track titles">Reset to detected</button>
+      </div>
+      <span class="muted" style="font-size:10px;">Staged in SQLite; applied during M4B conversion.</span>
+    </div>
+
+    <div id="tracks-modal-error" style="padding: 0 14px;"></div>
+
+    <form id="tracks-edit-form"
+          class="tracks-modal-form"
+          data-save-form="true"
+          data-is-library="false"
+          hx-post="/api/incoming/{{.Book.ForgeID}}/tracks"
+          hx-target="#modal-root"
+          hx-swap="innerHTML">
+      <input type="hidden" id="tracks-reset-overrides" name="reset_overrides" value="false">
+      <div class="modal-body tracks-modal-body">
+        <table class="dense tracks-edit-table">
+          <thead>
+            <tr>
+              <th class="col-track-file">Filename</th>
+              <th class="col-track-num">Track #</th>
+              <th class="col-track-title">Chapter Title</th>
+              <th class="col-track-dur">Duration</th>
+              <th class="col-track-play">Play</th>
+            </tr>
+          </thead>
+          <tbody id="tracks-edit-tbody">
+            {{range .Tracks}}
+            <tr class="track-edit-row"
+                data-natural-index="{{.NaturalIndex}}"
+                data-detected-title="{{.DetectedTitle}}"
+                data-filename-title="{{.FilenameTitle}}">
+              <td class="col-track-file" title="{{.RelPath}}">
+                <input type="hidden" name="rel_path" value="{{.RelPath}}">
+                <span class="track-filename-ro">{{.RelPath}}</span>
+              </td>
+              <td class="col-track-num">
+                <input type="number"
+                       name="track_number"
+                       class="track-num-input"
+                       value="{{.TrackNumber}}"
+                       min="1"
+                       step="1"
+                       required
+                       oninput="forgeTracksMarkEdited()">
+              </td>
+              <td class="col-track-title">
+                <input type="text"
+                       name="chapter_title"
+                       class="track-title-input"
+                       value="{{.ChapterTitle}}"
+                       placeholder="Chapter title"
+                       oninput="forgeTracksMarkEdited()">
+              </td>
+              <td class="col-track-dur">{{.DurationDisplay}}</td>
+              <td class="col-track-play">
+                <button type="button"
+                        class="btn btn-xs btn-play"
+                        title="Play track in mini-player"
+                        data-book-id="{{$.Book.ForgeID}}"
+                        data-rel-path="{{.RelPath}}"
+                        onclick="openPlayer(this.dataset.bookId, this.dataset.relPath)">▶</button>
+              </td>
+            </tr>
+            {{end}}
+          </tbody>
+        </table>
+      </div>
+
+      <div class="modal-footer tracks-modal-footer">
+        <div style="display:flex;align-items:center;gap:10px;">
+          <span class="modal-saving-hint" aria-live="polite"></span>
+        </div>
+        <div style="display:flex;gap:8px;">
+          <button type="button" class="btn" onclick="forgeCloseModal()">Cancel</button>
+          <button type="submit" class="btn btn-ok" data-busy-label="Saving…">Save Track Order &amp; Titles</button>
+        </div>
+      </div>
+    </form>
+  </div>
+</div>
+{{end}}

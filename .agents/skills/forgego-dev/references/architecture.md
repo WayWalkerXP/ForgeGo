@@ -5,12 +5,12 @@
 | Path | Responsibility |
 | :--- | :--- |
 | `cmd/forge/` | Cobra CLI entrypoints: `root.go` (`--version`/`-v`), `serve.go`, `tui.go`, `cli.go`, `run.go`, `version.go`. |
-| `internal/version/` | `Release`, monotonic `Build`, ldflags/VCS `Commit` & `BuildTime`, `Short()` (`0.1-b<N>`), `Full()`. |
+| `internal/version/` | `Release`, monotonic `Build`, ldflags/VCS `Commit` & `BuildTime`, `Short()` (`0.2-b<N>`), `Full()`. |
 | `internal/config/` | Viper config loading, defaults, env bindings (`FORGE_*`), and path/provider validation. |
 | `internal/identity/` | UUIDv7 generation, `ShortID` (`~last8`), `.forge_id` atomic sidecar (`sidecar.go`), audio fingerprints, tag/safeio helpers. |
-| `internal/store/` | Pure-Go SQLite WAL (`modernc.org/sqlite`), embedded SQL migrations (`migrations/0001`–`0005`), books/jobs/proposals/operations/artifacts/prompts/audible_cache repositories. |
-| `internal/media/` | `ffprobe` inspection (`probe.go`), transcode/downcode rules (`rules.go`), M4B conversion with chapter preservation (`convert.go`), cover extraction/download/embedding (`cover.go`), tag I/O (`tags.go`), and pure-Go ISO-BMFF `stco`/`co64` rewriter (`mp4atoms.go`). |
-| `internal/pipeline/` | Incoming scanner (`incoming_sync.go`), on-demand bounded-concurrency library sync (`library_sync.go`), hard run/shelving gates (`gate.go`), folder/file discovery (`scan.go`), settle checks (`settle.go`), ABS naming (`naming.go`), shelving & `.forge_id` writes (`shelve.go`), duplicate resolution & batch runner (`pipeline.go`), archive/operations rollback (`archive.go`, `operations.go`). |
+| `internal/store/` | Pure-Go SQLite WAL (`modernc.org/sqlite`), embedded SQL migrations (`migrations/0001`–`0009`), books/jobs/proposals/operations/artifacts/prompts/audible_cache/track_overrides repositories. |
+| `internal/media/` | `ffprobe` inspection (`probe.go`), transcode/downcode rules (`rules.go`), M4B conversion with chapter preservation & staged track overrides (`convert.go`), cover extraction/download/embedding (`cover.go`), tag I/O (`tags.go`), and pure-Go ISO-BMFF `stco`/`co64` rewriter (`mp4atoms.go`). |
+| `internal/pipeline/` | Incoming scanner (`incoming_sync.go`), streaming atomic upload placement (`upload.go`), folder track reconciliation (`tracks.go`), on-demand bounded-concurrency library sync (`library_sync.go`), hard run/shelving gates (`gate.go`), folder/file discovery (`scan.go`), settle checks (`settle.go`), ABS naming (`naming.go`), shelving & `.forge_id` writes (`shelve.go`), duplicate resolution & batch runner (`pipeline.go`), archive/operations rollback (`archive.go`, `operations.go`). |
 | `internal/audible/` | Regional Audible catalog client (`client.go`, `regions.go`) with SQLite cache, confidence scoring, fuzzy runtime variance check, and ASIN-first unattended fallback (`score.go`). |
 | `internal/ai/` | OpenAI-compatible local/cloud & Gemini adapters (`openai.go`, `gemini.go`), prompt policy (`prompt.go`), strict proposal validator (`validate.go` — supports `comment` up to 4000 chars), and `Service` (`service.go`). |
 | `internal/jobs/` | Worker pool (`pool.go`) with monotonic job progress + per-item `ReportItemProgress`, SSE `EventBus` (`events.go`), and cron/interval `Scheduler` (`scheduler.go`). |
@@ -21,7 +21,7 @@
 
 ## SQLite Schema & Migrations (`internal/store/migrations/`)
 
-Current schema version: **v8**.
+Current schema version: **v9**.
 
 1. `0001_initial.sql`: `books`, `book_artifacts`, `operations_log`, `ai_proposals`, `jobs`, `conflicts`.
 2. `0002_audible_and_prompts.sql`: `audible_cache`, `prompt_versions`.
@@ -31,6 +31,7 @@ Current schema version: **v8**.
 6. `0006_proposal_acknowledged.sql`: `acknowledged_at` column + inbox index on `ai_proposals`.
 7. `0007_archive_reviewed.sql`: `archive_reviews` table tracking archived entries marked reviewed for batch deletion.
 8. `0008_duplicate_upgrade_options.sql`: `preserve_bitrate`, `shelf_suffix`, and `duplicate_ignored_of` columns on `books` for quality upgrades and strict one-M4B-per-folder disambiguation.
+9. `0009_incoming_track_overrides.sql`: `incoming_track_overrides(book_id, rel_path, track_number, chapter_title, updated_at)` with `ON DELETE CASCADE` and `trg_cleanup_track_overrides_on_shelve` trigger.
 
 ### Book Dispositions (`store.Disposition`)
 
@@ -60,7 +61,8 @@ Current schema version: **v8**.
   - `GET /` (Incoming), `GET /library`, `GET /review`, `GET /jobs`, `GET /archive`, `GET /settings`, `GET /favicon.ico`
 - **REST API**:
   - `GET /api/health`, `GET /api/events` (SSE)
-  - `GET /api/books`, `GET /api/books/{id}`, `GET /api/books/{id}/cover`, `GET /api/audio/{id}`
+  - `GET /api/books`, `GET /api/books/{id}`, `GET /api/books/{id}/cover`, `GET /api/audio/{id}` (optional `?track=<rel_path>`)
+  - `POST /api/incoming/upload`, `GET /api/incoming/{id}/tracks`, `POST /api/incoming/{id}/tracks`
   - `PUT /api/books/{id}/metadata`, `POST /api/books/{id}/ready`
   - `POST /api/books/{id}/audible/search`, `POST /api/books/{id}/duplicate/resolve`
   - `POST /api/books/{id}/clean`, `DELETE /api/books/{id}`
@@ -71,7 +73,7 @@ Current schema version: **v8**.
   - `GET /api/archive`, `GET /api/archive/{id}/cover`, `POST /api/archive/{id}/reviewed`, `POST /api/archive/delete-reviewed`, `DELETE /api/archive/{id}`
   - `GET/PUT /api/settings`, `POST /api/settings/models`, `GET/POST /api/prompts`
 - **HTMX fragments**:
-  - `/ui/nav/counts`, `/ui/incoming/table`, `/ui/books/table`, `/ui/player/{id}`
+  - `/ui/nav/counts`, `/ui/incoming/table`, `/ui/incoming/{id}/tracks`, `/ui/books/table`, `/ui/player/{id}` (optional `?track=<rel_path>`)
   - `/ui/books/{id}/{modal,metadata,ready,audible/search,audible/compare,duplicate,duplicate/resolve,clean,delete,delete-confirm,delete-file}`
   - `/ui/proposals/{list,acknowledge-resolved,{id},{id}/approve,{id}/reject,{id}/revert,{id}/acknowledge}`
   - `/ui/jobs/{table,{id}/cancel}`, `/ui/operations/{table,{id}/revert}`

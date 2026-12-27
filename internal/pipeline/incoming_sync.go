@@ -28,6 +28,9 @@ type IncomingScanSummary struct {
 // probes newly discovered candidates, and registers them in SQLite as incoming
 // books so they can be inspected, enriched, and marked ready before conversion.
 func (p *Pipeline) ScanIncoming(ctx context.Context, onProgress func(pct float64)) (IncomingScanSummary, error) {
+	p.scanMu.Lock()
+	defer p.scanMu.Unlock()
+
 	scanRes, err := p.Scan()
 	if err != nil {
 		return IncomingScanSummary{}, err

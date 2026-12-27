@@ -280,3 +280,13 @@ type DuplicateConflict struct {
 	DetectedAt time.Time
 	ResolvedAt *time.Time
 }
+
+// IncomingTrackOverride stores a staged 1-based track position and chapter title
+// for one audio file (rel_path relative to the book folder) of an incoming folder book.
+type IncomingTrackOverride struct {
+	BookID       string    `json:"book_id"`
+	RelPath      string    `json:"rel_path"`
+	TrackNumber  int       `json:"track_number"`
+	ChapterTitle string    `json:"chapter_title"`
+	UpdatedAt    time.Time `json:"updated_at"`
+}

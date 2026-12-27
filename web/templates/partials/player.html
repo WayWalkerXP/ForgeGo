@@ -107,7 +107,7 @@
             title="Close player"
             onclick="var mp=this.closest('#mini-player');if(mp){var a=this.closest('.forge-player').querySelector('audio');if(a){a.pause();a.removeAttribute('src');a.load();}mp.innerHTML='';}else{window.close();}">✕</button>
   </div>
-  <audio controls autoplay src="/api/audio/{{.ID}}"></audio>
+  <audio controls autoplay src="{{.AudioSrc}}"></audio>
   <div class="forge-player-controls">
     <button type="button"
             class="forge-player-btn"
