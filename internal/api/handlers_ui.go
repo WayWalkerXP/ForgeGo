@@ -38,6 +38,8 @@ type navCounts struct {
 	QueuedJobs       int
 	ActiveJobs       int
 	ArchivedItems    int
+	DuplicateItems   int
+	HoldingItems     int
 }
 
 type libraryLensItemVM struct {
@@ -327,6 +329,8 @@ type pageVM struct {
 	SelectedProposal  *proposalDetailVM
 	Jobs                 []jobRowVM
 	Operations           []operationRowVM
+	HoldingLens          string
+	HoldingRows          holdingRowsVM
 	ArchiveRows          []archiveRowVM
 	ArchiveReviewed      archiveReviewedActionVM
 	ArchiveDirConfigured bool
@@ -370,6 +374,8 @@ func (s *Server) loadNavCounts(ctx context.Context) navCounts {
 	pending, _ := s.store.ListProposals(ctx, store.ProposalFilter{Status: store.ProposalPending})
 	running, _ := s.store.ListJobs(ctx, store.JobFilter{Status: store.JobStatusRunning})
 	queued, _ := s.store.ListJobs(ctx, store.JobFilter{Status: store.JobStatusQueued})
+	archived := s.pipeline.CountHoldingEntries(pipeline.HoldingBucketArchive)
+	duplicates := s.pipeline.CountHoldingEntries(pipeline.HoldingBucketDuplicates)
 	return navCounts{
 		IncomingBooks:    incoming,
 		LibraryBooks:     library,
@@ -378,7 +384,9 @@ func (s *Server) loadNavCounts(ctx context.Context) navCounts {
 		RunningJobs:      len(running),
 		QueuedJobs:       len(queued),
 		ActiveJobs:       len(running) + len(queued),
-		ArchivedItems:    s.pipeline.CountArchiveEntries(),
+		ArchivedItems:    archived,
+		DuplicateItems:   duplicates,
+		HoldingItems:     archived + duplicates,
 	}
 }
 
@@ -1566,7 +1574,7 @@ func writeNavPillsOOB(out *bytes.Buffer, counts navCounts) {
 	} else {
 		out.WriteString(`<span id="nav-pill-jobs" class="jobs-pill is-idle" title="Job queue idle - click for Jobs &amp; History" hx-swap-oob="outerHTML"><span class="jobs-dot" aria-hidden="true"></span><span class="jobs-label">Jobs</span><span class="jobs-idle-tag">Idle</span></span>`)
 	}
-	fmt.Fprintf(out, `<span id="nav-pill-archive" class="pill" hx-swap-oob="outerHTML">%d</span>`, counts.ArchivedItems)
+	fmt.Fprintf(out, `<span id="nav-pill-archive" class="pill" hx-swap-oob="outerHTML">%d</span>`, counts.HoldingItems)
 }
 
 func countResolvedProposalItems(items []proposalItemVM) int {

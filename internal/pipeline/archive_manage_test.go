@@ -191,3 +191,111 @@ func TestPipeline_ArchiveListMatchAndSafeDelete(t *testing.T) {
 		t.Fatalf("expected keep entry still discoverable: %v", err)
 	}
 }
+
+func TestPipeline_HoldingDuplicatesBucketAndIsolatedReviews(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	base := t.TempDir()
+	inDir := filepath.Join(base, "incoming")
+	outDir := filepath.Join(base, "output")
+	archDir := filepath.Join(base, "archive")
+	dupDir := filepath.Join(inDir, "duplicates") // default EffectiveDuplicatesDir
+	libDir := filepath.Join(base, "library")
+	stateDir := filepath.Join(base, "state")
+	for _, d := range []string{inDir, outDir, archDir, dupDir, libDir, stateDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", d, err)
+		}
+	}
+
+	st, err := store.Open(ctx, filepath.Join(stateDir, "forge.sqlite3"))
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	defer st.Close()
+
+	cfg := config.Config{
+		Paths: config.PathsConfig{
+			IncomingDir: inDir,
+			OutputDir:   outDir,
+			ArchiveDir:  archDir,
+			LibraryDir:  libDir,
+			StateDir:    stateDir,
+		},
+	}
+	pipe := pipeline.New(cfg, st, nil)
+
+	// Shelved book + duplicate conflict pointing at duplicates_dir.
+	shelvedRel := "Andy Weir/The Martian/The Martian.m4b"
+	shelvedFull := filepath.Join(libDir, filepath.FromSlash(shelvedRel))
+	writeDummyFile(t, shelvedFull, []byte("shelved-martian"))
+	bookID, _ := identity.NewForgeID()
+	if _, err := st.CreateBook(ctx, store.Book{
+		ForgeID:      bookID,
+		Disposition:  store.DispositionShelved,
+		RelativePath: shelvedRel,
+		Author:       "Andy Weir",
+		Title:        "The Martian",
+		Format:       "m4b",
+	}); err != nil {
+		t.Fatalf("CreateBook: %v", err)
+	}
+
+	// Put the exact same filename in BOTH archive_dir and duplicates_dir to prove EntryID & review isolation.
+	archFile := filepath.Join(archDir, "SameName.mp3")
+	dupFile := filepath.Join(dupDir, "SameName.mp3")
+	writeDummyFile(t, archFile, []byte("arch-copy"))
+	writeDummyFile(t, dupFile, []byte("dup-copy-123"))
+
+	if _, err := st.CreateDuplicateConflict(ctx, store.DuplicateConflict{
+		ForgeID: bookID,
+		PathA:   shelvedFull,
+		PathB:   dupFile,
+	}); err != nil {
+		t.Fatalf("CreateDuplicateConflict: %v", err)
+	}
+
+	archID := pipeline.HoldingEntryID(pipeline.HoldingBucketArchive, "SameName.mp3")
+	dupID := pipeline.HoldingEntryID(pipeline.HoldingBucketDuplicates, "SameName.mp3")
+	if archID == dupID {
+		t.Fatalf("expected distinct HoldingEntryID across buckets, both = %q", archID)
+	}
+
+	if got := pipe.CountHoldingEntries(pipeline.HoldingBucketArchive); got != 1 {
+		t.Fatalf("CountHoldingEntries(archive) = %d, want 1", got)
+	}
+	if got := pipe.CountHoldingEntries(pipeline.HoldingBucketDuplicates); got != 1 {
+		t.Fatalf("CountHoldingEntries(duplicates) = %d, want 1", got)
+	}
+
+	dupEntries, err := pipe.ListHoldingEntries(ctx, pipeline.HoldingBucketDuplicates)
+	if err != nil || len(dupEntries) != 1 {
+		t.Fatalf("ListHoldingEntries(duplicates) = (%d, %v), want 1", len(dupEntries), err)
+	}
+	if dupEntries[0].MatchedBook == nil || dupEntries[0].MatchedBook.ForgeID != bookID || dupEntries[0].MatchSource != "duplicate_conflict" {
+		t.Fatalf("expected duplicate_conflict match to %s, got %+v", bookID, dupEntries[0])
+	}
+
+	// Mark BOTH archive and duplicate entries reviewed; delete reviewed in duplicates ONLY.
+	if _, err := pipe.ToggleHoldingEntryReviewed(ctx, pipeline.HoldingBucketArchive, archID, nil); err != nil {
+		t.Fatalf("toggle archive: %v", err)
+	}
+	if _, err := pipe.ToggleHoldingEntryReviewed(ctx, pipeline.HoldingBucketDuplicates, dupID, nil); err != nil {
+		t.Fatalf("toggle duplicate: %v", err)
+	}
+
+	delCount, freed, err := pipe.DeleteReviewedHoldingEntries(ctx, pipeline.HoldingBucketDuplicates)
+	if err != nil || delCount != 1 || freed != int64(len("dup-copy-123")) {
+		t.Fatalf("DeleteReviewedHoldingEntries(duplicates) = (%d, %d, %v), want (1, %d, nil)", delCount, freed, err, len("dup-copy-123"))
+	}
+	if _, err := os.Stat(dupFile); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected duplicate file deleted, stat err = %v", err)
+	}
+	if _, err := os.Stat(archFile); err != nil {
+		t.Fatalf("expected archive file untouched: %v", err)
+	}
+	if rev, err := st.IsArchiveReviewed(ctx, archID); err != nil || !rev {
+		t.Fatalf("expected archive reviewed flag preserved after deleting duplicates, got rev=%v err=%v", rev, err)
+	}
+}

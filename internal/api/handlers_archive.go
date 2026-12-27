@@ -9,6 +9,7 @@ import (
 	"html/template"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -22,7 +23,13 @@ import (
 	"github.com/waywalkerxp/forgego/internal/store"
 )
 
+type holdingRowsVM struct {
+	Bucket string
+	Rows   []archiveRowVM
+}
+
 type archiveRowVM struct {
+	Bucket         string
 	EntryID        string
 	RelPath        string
 	Reviewed       bool
@@ -52,6 +59,7 @@ type archiveRowVM struct {
 
 	ShelvedSummary string
 	CanPlay        bool
+	CanPlayHolding bool
 	DeleteConfirm  string
 }
 
@@ -85,17 +93,24 @@ type archiveCompareRowVM struct {
 }
 
 type archiveReviewedActionVM struct {
+	Bucket      string
 	Count       int
 	SizeDisplay string
 	ConfirmMsg  string
 }
 
 type archiveCompareModalVM struct {
+	Bucket         string
 	EntryID        string
 	RelPath        string
 	Reviewed       bool
 	CanPlay        bool
+	CanPlayHolding bool
 	ForgeID        string
+	ModalTitle     string
+	SourceLabel    string
+	RightColHeader string
+	DeleteBtnLabel string
 	Shelved        archiveComparePaneVM
 	Archived       archiveComparePaneVM
 	Rows           []archiveCompareRowVM
@@ -104,6 +119,7 @@ type archiveCompareModalVM struct {
 }
 
 type archiveAPIItem struct {
+	Bucket        string               `json:"bucket"`
 	EntryID       string               `json:"entry_id"`
 	RelPath       string               `json:"rel_path"`
 	Reviewed      bool                 `json:"reviewed"`
@@ -120,6 +136,23 @@ type archiveAPIItem struct {
 	ShelvedExists bool                 `json:"shelved_exists"`
 	ShelvedPath   string               `json:"shelved_path,omitempty"`
 	M4BCheck      *media.M4BValidation `json:"m4b_check,omitempty"`
+}
+
+func holdingBucketFromRequest(r *http.Request) pipeline.HoldingBucket {
+	if v := strings.TrimSpace(r.URL.Query().Get("lens")); v != "" {
+		return pipeline.NormalizeHoldingBucket(v)
+	}
+	if v := strings.TrimSpace(r.URL.Query().Get("bucket")); v != "" {
+		return pipeline.NormalizeHoldingBucket(v)
+	}
+	return pipeline.HoldingBucketArchive
+}
+
+func holdingBucketCopy(bucket pipeline.HoldingBucket) (dirLabel, itemNoun, itemPlural string) {
+	if bucket == pipeline.HoldingBucketDuplicates {
+		return "duplicates_dir", "duplicate item", "duplicate items"
+	}
+	return "archive_dir", "archived item", "archived items"
 }
 
 func (s *Server) validateM4BCached(path string) media.M4BValidation {
@@ -155,63 +188,95 @@ func (s *Server) validateM4BCached(path string) media.M4BValidation {
 	return res
 }
 
-func (s *Server) handleArchivePage(w http.ResponseWriter, r *http.Request) {
+func (s *Server) buildHoldingPageVM(r *http.Request) pageVM {
+	ctx := r.Context()
+	bucket := holdingBucketFromRequest(r)
 	q := strings.TrimSpace(r.URL.Query().Get("q"))
 	statusFilter := strings.TrimSpace(r.URL.Query().Get("status"))
 	sortBy := strings.TrimSpace(r.URL.Query().Get("sort"))
 	sortDir := normalizeSortDir(r.URL.Query().Get("dir"))
 	page := parsePageParam(r)
 
-	rows, totalAll, pager, reviewedVM := s.queryArchiveRows(r.Context(), q, statusFilter, sortBy, sortDir, page)
-	counts := s.loadNavCounts(r.Context())
-	counts.ArchivedItems = totalAll
+	rows, totalAll, pager, reviewedVM := s.queryArchiveRows(ctx, bucket, q, statusFilter, sortBy, sortDir, page)
+	counts := s.loadNavCounts(ctx)
+	if bucket == pipeline.HoldingBucketArchive {
+		counts.ArchivedItems = totalAll
+	} else {
+		counts.DuplicateItems = totalAll
+	}
+	counts.HoldingItems = counts.ArchivedItems + counts.DuplicateItems
 
-	s.renderTemplate(w, "layout", pageVM{
-		Title:                "Archive",
+	dirPath, configured := s.pipeline.HoldingBucketDir(bucket)
+
+	return pageVM{
+		Title:                "Holding",
 		ActiveTab:            "archive",
 		Counts:               counts,
 		Search:               q,
 		StatusFilter:         statusFilter,
 		SortBy:               sortBy,
 		SortDir:              sortDir,
+		HoldingLens:          string(bucket),
+		HoldingRows:          holdingRowsVM{Bucket: string(bucket), Rows: rows},
 		Pager:                pager,
 		ArchiveRows:          rows,
 		ArchiveReviewed:      reviewedVM,
 		ShownCount:           len(rows),
 		TotalTabCount:        totalAll,
 		CountSummary:         pager.SummaryText,
-		ArchiveDirConfigured: strings.TrimSpace(s.cfg.Paths.ArchiveDir) != "",
-		ArchiveDirPath:       s.cfg.Paths.ArchiveDir,
-	})
+		ArchiveDirConfigured: configured,
+		ArchiveDirPath:       dirPath,
+	}
+}
+
+func (s *Server) handleArchivePage(w http.ResponseWriter, r *http.Request) {
+	s.renderTemplate(w, "layout", s.buildHoldingPageVM(r))
+}
+
+func (s *Server) handleHoldingLensUI(w http.ResponseWriter, r *http.Request) {
+	vm := s.buildHoldingPageVM(r)
+	var out bytes.Buffer
+	if err := s.templates.ExecuteTemplate(&out, "holding_lens_content", vm); err != nil {
+		s.logger.Error("template render failed", "template", "holding_lens_content", "err", err)
+		http.Error(w, "template error", http.StatusInternalServerError)
+		return
+	}
+	writeNavPillsOOB(&out, vm.Counts)
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	_, _ = w.Write(out.Bytes())
 }
 
 func (s *Server) handleArchiveTableUI(w http.ResponseWriter, r *http.Request) {
+	bucket := holdingBucketFromRequest(r)
 	q := strings.TrimSpace(r.URL.Query().Get("q"))
 	statusFilter := strings.TrimSpace(r.URL.Query().Get("status"))
 	sortBy := strings.TrimSpace(r.URL.Query().Get("sort"))
 	sortDir := normalizeSortDir(r.URL.Query().Get("dir"))
 	page := parsePageParam(r)
 
-	rows, _, pager, reviewedVM := s.queryArchiveRows(r.Context(), q, statusFilter, sortBy, sortDir, page)
+	rows, _, pager, reviewedVM := s.queryArchiveRows(r.Context(), bucket, q, statusFilter, sortBy, sortDir, page)
+	counts := s.loadNavCounts(r.Context())
 
 	var out bytes.Buffer
-	if err := s.templates.ExecuteTemplate(&out, "archive_rows", rows); err != nil {
+	if err := s.templates.ExecuteTemplate(&out, "archive_rows", holdingRowsVM{Bucket: string(bucket), Rows: rows}); err != nil {
 		s.logger.Error("template render failed", "template", "archive_rows", "err", err)
 		http.Error(w, "template error", http.StatusInternalServerError)
 		return
 	}
 	s.writeArchiveReviewedButtonOOB(&out, reviewedVM)
 	s.writeTablePagerOOB(&out, pager)
+	writeHoldingLensPillsOOB(&out, counts)
 
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	_, _ = w.Write(out.Bytes())
 }
 
 func (s *Server) handleArchiveCompareModalUI(w http.ResponseWriter, r *http.Request) {
+	bucket := holdingBucketFromRequest(r)
 	entryID := strings.TrimSpace(r.PathValue("id"))
-	entry, err := s.pipeline.GetArchiveEntry(r.Context(), entryID)
+	entry, err := s.pipeline.GetHoldingEntry(r.Context(), bucket, entryID)
 	if err != nil {
-		s.renderNotice(w, true, "Archived item not found: "+err.Error())
+		s.renderNotice(w, true, "Holding item not found: "+err.Error())
 		return
 	}
 
@@ -219,15 +284,73 @@ func (s *Server) handleArchiveCompareModalUI(w http.ResponseWriter, r *http.Requ
 	s.renderTemplate(w, "archive_compare_modal", vm)
 }
 
-func (s *Server) handleDeleteArchiveEntryUI(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleHoldingPlayerUI(w http.ResponseWriter, r *http.Request) {
+	bucket := holdingBucketFromRequest(r)
 	entryID := strings.TrimSpace(r.PathValue("id"))
-	deleted, err := s.pipeline.DeleteArchiveEntry(r.Context(), entryID)
+	entry, err := s.pipeline.GetHoldingEntry(r.Context(), bucket, entryID)
+	if err != nil || entry.IsArchiveFile || len(entry.Files) == 0 {
+		http.NotFound(w, r)
+		return
+	}
+
+	title := filepath.Base(entry.RelPath)
+	author := ""
+	if meta, metaErr := media.ReadTags(r.Context(), entry.Files[0]); metaErr == nil {
+		if t := meta.EffectiveTitle(); t != "" {
+			title = t
+		}
+		author = strings.TrimSpace(meta.EffectiveAuthor())
+	} else if entry.MatchedBook != nil {
+		title = bookDisplayName(*entry.MatchedBook)
+		author = strings.TrimSpace(entry.MatchedBook.Author)
+	}
+
+	labelPrefix := "Archive"
+	if bucket == pipeline.HoldingBucketDuplicates {
+		labelPrefix = "Duplicate"
+	}
+
+	audioSrc := fmt.Sprintf("/api/archive/%s/audio?lens=%s", url.PathEscape(entry.EntryID), url.QueryEscape(string(bucket)))
+	s.renderTemplate(w, "player", playerVM{
+		ID:       entry.EntryID,
+		Title:    fmt.Sprintf("[%s] %s", labelPrefix, title),
+		Author:   author,
+		Filename: filepath.Base(entry.Files[0]),
+		AudioSrc: audioSrc,
+	})
+}
+
+func (s *Server) handleHoldingAudioStream(w http.ResponseWriter, r *http.Request) {
+	bucket := holdingBucketFromRequest(r)
+	entryID := strings.TrimSpace(r.PathValue("id"))
+	entry, err := s.pipeline.GetHoldingEntry(r.Context(), bucket, entryID)
+	if err != nil || entry.IsArchiveFile || len(entry.Files) == 0 {
+		http.NotFound(w, r)
+		return
+	}
+	audioFile := entry.Files[0]
+	info, err := os.Stat(audioFile)
+	if err != nil || info.IsDir() {
+		http.NotFound(w, r)
+		return
+	}
+	ext := strings.ToLower(filepath.Ext(audioFile))
+	if ext == ".m4b" || ext == ".m4a" {
+		w.Header().Set("Content-Type", "audio/mp4")
+	}
+	http.ServeFile(w, r, audioFile)
+}
+
+func (s *Server) handleDeleteArchiveEntryUI(w http.ResponseWriter, r *http.Request) {
+	bucket := holdingBucketFromRequest(r)
+	entryID := strings.TrimSpace(r.PathValue("id"))
+	deleted, err := s.pipeline.DeleteHoldingEntry(r.Context(), bucket, entryID)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
-			s.renderNotice(w, true, "Archived item no longer exists")
+			s.renderNotice(w, true, "Holding item no longer exists")
 			return
 		}
-		s.renderNotice(w, true, "Failed deleting archived copy: "+err.Error())
+		s.renderNotice(w, true, "Failed deleting holding copy: "+err.Error())
 		return
 	}
 
@@ -235,36 +358,43 @@ func (s *Server) handleDeleteArchiveEntryUI(w http.ResponseWriter, r *http.Reque
 	counts := s.loadNavCounts(r.Context())
 
 	if trig, err := json.Marshal(map[string]any{
-		"forgeArchiveUpdated": map[string]string{"entryId": deleted.EntryID},
+		"forgeArchiveUpdated": map[string]string{"entryId": deleted.EntryID, "bucket": string(bucket)},
 	}); err == nil {
 		w.Header().Set("HX-Trigger", string(trig))
 	}
 
-	msg := fmt.Sprintf("Deleted archived copy %q (freed %s)", deleted.RelPath, formatBytes(deleted.TotalBytes))
+	copyKind := "archived copy"
+	if bucket == pipeline.HoldingBucketDuplicates {
+		copyKind = "duplicate copy"
+	}
+	msg := fmt.Sprintf("Deleted %s %q (freed %s)", copyKind, deleted.RelPath, formatBytes(deleted.TotalBytes))
 	var out bytes.Buffer
 	fmt.Fprintf(&out, `<div id="toast-area" hx-swap-oob="innerHTML"><div class="notice notice-ok">%s</div></div>`, template.HTMLEscapeString(msg))
-	_, _, _, reviewedVM := s.queryArchiveRows(r.Context(), "", "", "", "", 1)
+	_, _, _, reviewedVM := s.queryArchiveRows(r.Context(), bucket, "", "", "", "", 1)
 	s.writeArchiveReviewedButtonOOB(&out, reviewedVM)
 	writeNavPillsOOB(&out, counts)
+	writeHoldingLensPillsOOB(&out, counts)
 
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	_, _ = w.Write(out.Bytes())
 }
 
 func (s *Server) handleToggleArchiveReviewedUI(w http.ResponseWriter, r *http.Request) {
+	bucket := holdingBucketFromRequest(r)
 	entryID := strings.TrimSpace(r.PathValue("id"))
-	updated, err := s.pipeline.ToggleArchiveEntryReviewed(r.Context(), entryID, nil)
+	updated, err := s.pipeline.ToggleHoldingEntryReviewed(r.Context(), bucket, entryID, nil)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
-			s.renderNotice(w, true, "Archived item not found")
+			s.renderNotice(w, true, "Holding item not found")
 			return
 		}
 		s.renderNotice(w, true, "Failed updating reviewed status: "+err.Error())
 		return
 	}
 
-	reviewedVM := s.fastArchiveReviewedActionVM(r.Context())
+	reviewedVM := s.fastArchiveReviewedActionVM(r.Context(), bucket)
 	toggleVM := archiveRowVM{
+		Bucket:   string(bucket),
 		EntryID:  updated.EntryID,
 		Reviewed: updated.Reviewed,
 	}
@@ -278,12 +408,12 @@ func (s *Server) handleToggleArchiveReviewedUI(w http.ResponseWriter, r *http.Re
 			btnLabel = "✓ Reviewed (Unmark)"
 		}
 		fmt.Fprintf(&out,
-			`<button type="button" class="%s" hx-post="/ui/archive/%s/reviewed?from=modal" hx-target="this" hx-swap="outerHTML">%s</button>`,
+			`<button type="button" class="%s" hx-post="/ui/archive/%s/reviewed?lens=%s&amp;from=modal" hx-target="this" hx-swap="outerHTML">%s</button>`,
 			btnClass,
 			template.HTMLEscapeString(updated.EntryID),
+			template.HTMLEscapeString(string(bucket)),
 			btnLabel,
 		)
-		// Also update the matching row toggle button in the background table via OOB swap.
 		var rowBtn bytes.Buffer
 		_ = s.templates.ExecuteTemplate(&rowBtn, "archive_review_toggle", toggleVM)
 		out.WriteString(strings.Replace(rowBtn.String(), "<button ", `<button hx-swap-oob="outerHTML" `, 1))
@@ -300,46 +430,48 @@ func (s *Server) handleToggleArchiveReviewedUI(w http.ResponseWriter, r *http.Re
 	_, _ = w.Write(out.Bytes())
 }
 
-func (s *Server) fastArchiveReviewedActionVM(ctx context.Context) archiveReviewedActionVM {
+func (s *Server) fastArchiveReviewedActionVM(ctx context.Context, bucket pipeline.HoldingBucket) archiveReviewedActionVM {
 	reviewedIDs, err := s.store.ListReviewedArchiveIDs(ctx)
 	if err != nil || len(reviewedIDs) == 0 {
-		return archiveReviewedActionVM{}
+		return archiveReviewedActionVM{Bucket: string(bucket)}
 	}
 
 	s.archMetaMu.Lock()
+	loaded := s.archMetaLoaded[bucket]
 	var (
 		count      int
 		totalBytes int64
 		unverified int
-		cacheMiss  bool
 	)
-	for id := range reviewedIDs {
-		meta, ok := s.archMetaCache[id]
-		if !ok {
-			cacheMiss = true
-			break
-		}
-		count++
-		totalBytes += meta.bytes
-		if !meta.verified {
-			unverified++
+	if loaded {
+		for id := range reviewedIDs {
+			meta, ok := s.archMetaCache[id]
+			if !ok || meta.bucket != bucket {
+				continue
+			}
+			count++
+			totalBytes += meta.bytes
+			if !meta.verified {
+				unverified++
+			}
 		}
 	}
 	s.archMetaMu.Unlock()
 
-	if !cacheMiss {
-		return buildArchiveReviewedActionVM(count, totalBytes, unverified)
+	if loaded {
+		return buildArchiveReviewedActionVM(bucket, count, totalBytes, unverified)
 	}
 
 	// Cold cache fallback (populates archMetaCache for subsequent instant clicks).
-	_, _, _, vm := s.queryArchiveRows(ctx, "", "", "", "", 1)
+	_, _, _, vm := s.queryArchiveRows(ctx, bucket, "", "", "", "", 1)
 	return vm
 }
 
 func (s *Server) handleDeleteReviewedArchiveUI(w http.ResponseWriter, r *http.Request) {
-	deletedCount, freedBytes, err := s.pipeline.DeleteReviewedArchiveEntries(r.Context())
+	bucket := holdingBucketFromRequest(r)
+	deletedCount, freedBytes, err := s.pipeline.DeleteReviewedHoldingEntries(r.Context(), bucket)
 	if err != nil {
-		s.renderNotice(w, true, "Failed deleting reviewed archived items: "+err.Error())
+		s.renderNotice(w, true, "Failed deleting reviewed holding items: "+err.Error())
 		return
 	}
 
@@ -347,23 +479,25 @@ func (s *Server) handleDeleteReviewedArchiveUI(w http.ResponseWriter, r *http.Re
 	counts := s.loadNavCounts(r.Context())
 
 	if trig, err := json.Marshal(map[string]any{
-		"forgeArchiveUpdated": map[string]any{"bulk": true, "deleted": deletedCount},
+		"forgeArchiveUpdated": map[string]any{"bulk": true, "bucket": string(bucket), "deleted": deletedCount},
 	}); err == nil {
 		w.Header().Set("HX-Trigger", string(trig))
 	}
 
-	msg := "No reviewed archived items to delete"
+	_, itemNoun, itemPlural := holdingBucketCopy(bucket)
+	msg := fmt.Sprintf("No reviewed %s to delete", itemPlural)
 	if deletedCount == 1 {
-		msg = fmt.Sprintf("Deleted 1 reviewed archived item (freed %s)", formatBytes(freedBytes))
+		msg = fmt.Sprintf("Deleted 1 reviewed %s (freed %s)", itemNoun, formatBytes(freedBytes))
 	} else if deletedCount > 1 {
-		msg = fmt.Sprintf("Deleted %d reviewed archived items (freed %s)", deletedCount, formatBytes(freedBytes))
+		msg = fmt.Sprintf("Deleted %d reviewed %s (freed %s)", deletedCount, itemPlural, formatBytes(freedBytes))
 	}
 
-	_, _, _, reviewedVM := s.queryArchiveRows(r.Context(), "", "", "", "", 1)
+	_, _, _, reviewedVM := s.queryArchiveRows(r.Context(), bucket, "", "", "", "", 1)
 	var out bytes.Buffer
 	fmt.Fprintf(&out, `<div id="toast-area" hx-swap-oob="innerHTML"><div class="notice notice-ok">%s</div></div>`, template.HTMLEscapeString(msg))
 	s.writeArchiveReviewedButtonOOB(&out, reviewedVM)
 	writeNavPillsOOB(&out, counts)
+	writeHoldingLensPillsOOB(&out, counts)
 
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	_, _ = w.Write(out.Bytes())
@@ -375,8 +509,14 @@ func (s *Server) writeArchiveReviewedButtonOOB(out *bytes.Buffer, vm archiveRevi
 	out.WriteString(`</div>`)
 }
 
+func writeHoldingLensPillsOOB(out *bytes.Buffer, counts navCounts) {
+	fmt.Fprintf(out, `<span id="holding-lens-pill-archive" class="pill" hx-swap-oob="outerHTML">%d</span>`, counts.ArchivedItems)
+	fmt.Fprintf(out, `<span id="holding-lens-pill-duplicates" class="pill" hx-swap-oob="outerHTML">%d</span>`, counts.DuplicateItems)
+}
+
 func (s *Server) handleListArchiveAPI(w http.ResponseWriter, r *http.Request) {
-	entries, err := s.pipeline.ListArchiveEntries(r.Context())
+	bucket := holdingBucketFromRequest(r)
+	entries, err := s.pipeline.ListHoldingEntries(r.Context(), bucket)
 	if err != nil {
 		writeAPIError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -384,6 +524,7 @@ func (s *Server) handleListArchiveAPI(w http.ResponseWriter, r *http.Request) {
 	items := make([]archiveAPIItem, 0, len(entries))
 	for _, e := range entries {
 		item := archiveAPIItem{
+			Bucket:        string(bucket),
 			EntryID:       e.EntryID,
 			RelPath:       e.RelPath,
 			Reviewed:      e.Reviewed,
@@ -408,12 +549,13 @@ func (s *Server) handleListArchiveAPI(w http.ResponseWriter, r *http.Request) {
 		}
 		items = append(items, item)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"entries": items, "count": len(items)})
+	writeJSON(w, http.StatusOK, map[string]any{"bucket": string(bucket), "entries": items, "count": len(items)})
 }
 
 func (s *Server) handleArchiveCover(w http.ResponseWriter, r *http.Request) {
+	bucket := holdingBucketFromRequest(r)
 	entryID := strings.TrimSpace(r.PathValue("id"))
-	entry, err := s.pipeline.GetArchiveEntry(r.Context(), entryID)
+	entry, err := s.pipeline.GetHoldingEntry(r.Context(), bucket, entryID)
 	if err != nil || entry.IsArchiveFile || len(entry.Files) == 0 {
 		http.NotFound(w, r)
 		return
@@ -430,12 +572,13 @@ func (s *Server) handleArchiveCover(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleDeleteArchiveEntryAPI(w http.ResponseWriter, r *http.Request) {
+	bucket := holdingBucketFromRequest(r)
 	entryID := strings.TrimSpace(r.PathValue("id"))
-	deleted, err := s.pipeline.DeleteArchiveEntry(r.Context(), entryID)
+	deleted, err := s.pipeline.DeleteHoldingEntry(r.Context(), bucket, entryID)
 	if err != nil {
 		switch {
 		case errors.Is(err, store.ErrNotFound):
-			writeAPIError(w, http.StatusNotFound, "archive entry not found")
+			writeAPIError(w, http.StatusNotFound, "holding entry not found")
 		case errors.Is(err, pipeline.ErrPathOutsideRoots):
 			writeAPIError(w, http.StatusBadRequest, err.Error())
 		default:
@@ -445,6 +588,7 @@ func (s *Server) handleDeleteArchiveEntryAPI(w http.ResponseWriter, r *http.Requ
 	}
 	s.bus.Publish(jobs.Event{Type: jobs.EventBookUpdated})
 	writeJSON(w, http.StatusOK, map[string]any{
+		"bucket":      string(bucket),
 		"deleted":     deleted.EntryID,
 		"rel_path":    deleted.RelPath,
 		"freed_bytes": deleted.TotalBytes,
@@ -452,6 +596,7 @@ func (s *Server) handleDeleteArchiveEntryAPI(w http.ResponseWriter, r *http.Requ
 }
 
 func (s *Server) handleToggleArchiveReviewedAPI(w http.ResponseWriter, r *http.Request) {
+	bucket := holdingBucketFromRequest(r)
 	entryID := strings.TrimSpace(r.PathValue("id"))
 	var payload struct {
 		Reviewed *bool `json:"reviewed"`
@@ -463,16 +608,17 @@ func (s *Server) handleToggleArchiveReviewedAPI(w http.ResponseWriter, r *http.R
 			return
 		}
 	}
-	updated, err := s.pipeline.ToggleArchiveEntryReviewed(r.Context(), entryID, payload.Reviewed)
+	updated, err := s.pipeline.ToggleHoldingEntryReviewed(r.Context(), bucket, entryID, payload.Reviewed)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
-			writeAPIError(w, http.StatusNotFound, "archive entry not found")
+			writeAPIError(w, http.StatusNotFound, "holding entry not found")
 			return
 		}
 		writeAPIError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
+		"bucket":   string(bucket),
 		"entry_id": updated.EntryID,
 		"rel_path": updated.RelPath,
 		"reviewed": updated.Reviewed,
@@ -480,24 +626,27 @@ func (s *Server) handleToggleArchiveReviewedAPI(w http.ResponseWriter, r *http.R
 }
 
 func (s *Server) handleDeleteReviewedArchiveAPI(w http.ResponseWriter, r *http.Request) {
-	deletedCount, freedBytes, err := s.pipeline.DeleteReviewedArchiveEntries(r.Context())
+	bucket := holdingBucketFromRequest(r)
+	deletedCount, freedBytes, err := s.pipeline.DeleteReviewedHoldingEntries(r.Context(), bucket)
 	if err != nil {
 		writeAPIError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 	s.bus.Publish(jobs.Event{Type: jobs.EventBookUpdated})
 	writeJSON(w, http.StatusOK, map[string]any{
+		"bucket":        string(bucket),
 		"deleted_count": deletedCount,
 		"freed_bytes":   freedBytes,
 	})
 }
 
-func (s *Server) queryArchiveRows(ctx context.Context, search, statusFilter, sortBy, sortDir string, requestedPage int) ([]archiveRowVM, int, pagerVM, archiveReviewedActionVM) {
-	entries, err := s.pipeline.ListArchiveEntries(ctx)
+func (s *Server) queryArchiveRows(ctx context.Context, bucket pipeline.HoldingBucket, search, statusFilter, sortBy, sortDir string, requestedPage int) ([]archiveRowVM, int, pagerVM, archiveReviewedActionVM) {
+	_, itemNoun, itemPlural := holdingBucketCopy(bucket)
+	entries, err := s.pipeline.ListHoldingEntries(ctx, bucket)
 	if err != nil {
-		s.logger.Warn("failed listing archive entries", "err", err)
-		pager, _ := buildPagerVM(requestedPage, defaultTablePageSize, 0, 0, false, "archived item", "archived items", "")
-		return nil, 0, pager, archiveReviewedActionVM{}
+		s.logger.Warn("failed listing holding entries", "bucket", string(bucket), "err", err)
+		pager, _ := buildPagerVM(requestedPage, defaultTablePageSize, 0, 0, false, itemNoun, itemPlural, "")
+		return nil, 0, pager, archiveReviewedActionVM{Bucket: string(bucket)}
 	}
 
 	totalAll := len(entries)
@@ -517,6 +666,7 @@ func (s *Server) queryArchiveRows(ctx context.Context, search, statusFilter, sor
 		vm := s.buildArchiveRowVM(e)
 		verified := vm.ShelvedExists && vm.M4BValid
 		freshMeta[e.EntryID] = cachedArchiveRowMeta{
+			bucket:   bucket,
 			bytes:    e.TotalBytes,
 			verified: verified,
 		}
@@ -557,7 +707,15 @@ func (s *Server) queryArchiveRows(ctx context.Context, search, statusFilter, sor
 	}
 
 	s.archMetaMu.Lock()
-	s.archMetaCache = freshMeta
+	for id, m := range s.archMetaCache {
+		if m.bucket == bucket {
+			delete(s.archMetaCache, id)
+		}
+	}
+	for id, m := range freshMeta {
+		s.archMetaCache[id] = m
+	}
+	s.archMetaLoaded[bucket] = true
 	s.archMetaMu.Unlock()
 
 	sortArchiveRows(rows, sortBy, sortDir)
@@ -567,24 +725,26 @@ func (s *Server) queryArchiveRows(ctx context.Context, search, statusFilter, sor
 	if totalAll > 0 {
 		sizeNote = formatBytes(totalBytes)
 	}
-	pager, offset := buildPagerVM(requestedPage, defaultTablePageSize, len(rows), totalAll, filtered, "archived item", "archived items", sizeNote)
+	pager, offset := buildPagerVM(requestedPage, defaultTablePageSize, len(rows), totalAll, filtered, itemNoun, itemPlural, sizeNote)
 	start := min(offset, len(rows))
 	end := min(offset+defaultTablePageSize, len(rows))
-	return rows[start:end], totalAll, pager, buildArchiveReviewedActionVM(reviewedCount, reviewedBytes, reviewedUnverifed)
+	return rows[start:end], totalAll, pager, buildArchiveReviewedActionVM(bucket, reviewedCount, reviewedBytes, reviewedUnverifed)
 }
 
-func buildArchiveReviewedActionVM(count int, totalBytes int64, unverified int) archiveReviewedActionVM {
+func buildArchiveReviewedActionVM(bucket pipeline.HoldingBucket, count int, totalBytes int64, unverified int) archiveReviewedActionVM {
 	if count <= 0 {
-		return archiveReviewedActionVM{}
+		return archiveReviewedActionVM{Bucket: string(bucket)}
 	}
+	dirLabel, _, itemPlural := holdingBucketCopy(bucket)
 	sizeStr := formatBytes(totalBytes)
 	var confirmMsg string
 	if unverified == 0 {
-		confirmMsg = fmt.Sprintf("Permanently delete %d reviewed archived item(s) (%s) from archive_dir? All shelved Library M4Bs will be kept.", count, sizeStr)
+		confirmMsg = fmt.Sprintf("Permanently delete %d reviewed %s (%s) from %s? All shelved Library M4Bs will be kept.", count, itemPlural, sizeStr, dirLabel)
 	} else {
-		confirmMsg = fmt.Sprintf("WARNING: %d of %d reviewed item(s) does NOT have a confirmed valid shelved M4B! Permanently delete all %d reviewed item(s) (%s) from archive_dir anyway?", unverified, count, count, sizeStr)
+		confirmMsg = fmt.Sprintf("WARNING: %d of %d reviewed item(s) does NOT have a confirmed valid shelved M4B! Permanently delete all %d reviewed %s (%s) from %s anyway?", unverified, count, count, itemPlural, sizeStr, dirLabel)
 	}
 	return archiveReviewedActionVM{
+		Bucket:      string(bucket),
 		Count:       count,
 		SizeDisplay: sizeStr,
 		ConfirmMsg:  confirmMsg,
@@ -592,6 +752,7 @@ func buildArchiveReviewedActionVM(count int, totalBytes int64, unverified int) a
 }
 
 func (s *Server) buildArchiveRowVM(e pipeline.ArchiveEntry) archiveRowVM {
+	bucket := pipeline.NormalizeHoldingBucket(string(e.Bucket))
 	fmtUpper := strings.ToUpper(e.Format)
 	if fmtUpper == "" {
 		fmtUpper = "FILE"
@@ -616,6 +777,7 @@ func (s *Server) buildArchiveRowVM(e pipeline.ArchiveEntry) archiveRowVM {
 	}
 
 	vm := archiveRowVM{
+		Bucket:         string(bucket),
 		EntryID:        e.EntryID,
 		RelPath:        e.RelPath,
 		Reviewed:       e.Reviewed,
@@ -627,6 +789,7 @@ func (s *Server) buildArchiveRowVM(e pipeline.ArchiveEntry) archiveRowVM {
 		ShelvedLabel:   "Not Shelved",
 		ShelvedClass:   "badge-pending",
 		ShelvedTooltip: "No matching shelved book found in Library",
+		CanPlayHolding: !e.IsArchiveFile && len(e.Files) > 0,
 	}
 
 	if e.MatchedBook != nil {
@@ -691,23 +854,24 @@ func (s *Server) buildArchiveRowVM(e pipeline.ArchiveEntry) archiveRowVM {
 		}
 	}
 
-	vm.DeleteConfirm = buildArchiveDeleteConfirm(e.RelPath, vm.ArchiveSize, vm.ShelvedExists && vm.M4BValid)
+	vm.DeleteConfirm = buildArchiveDeleteConfirm(bucket, e.RelPath, vm.ArchiveSize, vm.ShelvedExists && vm.M4BValid)
 	return vm
 }
 
 func (s *Server) buildArchiveCompareModalVM(ctx context.Context, e pipeline.ArchiveEntry) archiveCompareModalVM {
+	bucket := pipeline.NormalizeHoldingBucket(string(e.Bucket))
 	row := s.buildArchiveRowVM(e)
 
 	// Inspect Shelved Library copy (live tags + ffprobe + M4B validation).
 	shelvedPane := archiveComparePaneVM{
-		Heading:    "SHELVED LIBRARY COPY",
-		BadgeLabel: row.ShelvedLabel,
-		BadgeClass: row.ShelvedClass,
+		Heading:     "SHELVED LIBRARY COPY",
+		BadgeLabel:  row.ShelvedLabel,
+		BadgeClass:  row.ShelvedClass,
 		HasM4BCheck: row.HasM4BCheck,
-		M4BValid:   row.M4BValid,
-		M4BLabel:   row.M4BLabel,
-		M4BClass:   row.M4BClass,
-		M4BTooltip: row.M4BTooltip,
+		M4BValid:    row.M4BValid,
+		M4BLabel:    row.M4BLabel,
+		M4BClass:    row.M4BClass,
+		M4BTooltip:  row.M4BTooltip,
 	}
 	var (
 		shelvedMeta     media.Metadata
@@ -774,24 +938,41 @@ func (s *Server) buildArchiveCompareModalVM(ctx context.Context, e pipeline.Arch
 		shelvedPane.TrackSummary = "—"
 	}
 
-	// Inspect Archived Original copy (live tags + ffprobe from archive_dir).
+	// Inspect Holding copy (live tags + ffprobe from archive_dir or duplicates_dir).
+	rightHeading := "ARCHIVED ORIGINAL (archive_dir)"
+	rightBadge := "Archived"
+	rightBadgeClass := "badge-incoming"
+	modalTitle := "Archive vs. Shelved Metadata"
+	sourceLabel := "Archived"
+	rightColHeader := "Archived Original"
+	deleteBtnLabel := "Delete Copy in archive_dir"
+	if bucket == pipeline.HoldingBucketDuplicates {
+		rightHeading = "SET-ASIDE DUPLICATE (duplicates_dir)"
+		rightBadge = "Duplicate"
+		rightBadgeClass = "badge-duplicate"
+		modalTitle = "Duplicate vs. Shelved Metadata"
+		sourceLabel = "Duplicate"
+		rightColHeader = "Set-Aside Duplicate"
+		deleteBtnLabel = "Delete Copy in duplicates_dir"
+	}
+
 	archPane := archiveComparePaneVM{
-		Heading:      "ARCHIVED ORIGINAL (archive_dir)",
-		BadgeLabel:   "Archived",
-		BadgeClass:   "badge-incoming",
-		Title:        filepath.Base(e.RelPath),
-		SizeDisplay:  formatBytes(e.TotalBytes),
-		AudioDisplay: "—",
+		Heading:         rightHeading,
+		BadgeLabel:      rightBadge,
+		BadgeClass:      rightBadgeClass,
+		Title:           filepath.Base(e.RelPath),
+		SizeDisplay:     formatBytes(e.TotalBytes),
+		AudioDisplay:    "—",
 		DurationDisplay: "—",
-		FormatCodec:  strings.ToUpper(e.Format),
-		TrackSummary: row.ArchiveSummary,
+		FormatCodec:     strings.ToUpper(e.Format),
+		TrackSummary:    row.ArchiveSummary,
 	}
 	var (
 		archMeta     media.Metadata
 		archChapters string
 	)
 	if !e.IsArchiveFile && len(e.Files) > 0 {
-		archPane.CoverURL = "/api/archive/" + e.EntryID + "/cover"
+		archPane.CoverURL = fmt.Sprintf("/api/archive/%s/cover?lens=%s", e.EntryID, string(bucket))
 		if liveMeta, err := media.ReadTags(ctx, e.Files[0]); err == nil {
 			archMeta = liveMeta
 			if t := liveMeta.EffectiveTitle(); t != "" {
@@ -878,11 +1059,17 @@ func (s *Server) buildArchiveCompareModalVM(ctx context.Context, e pipeline.Arch
 	}
 
 	return archiveCompareModalVM{
+		Bucket:         string(bucket),
 		EntryID:        e.EntryID,
 		RelPath:        e.RelPath,
 		Reviewed:       e.Reviewed,
 		CanPlay:        row.CanPlay,
+		CanPlayHolding: row.CanPlayHolding,
 		ForgeID:        row.ForgeID,
+		ModalTitle:     modalTitle,
+		SourceLabel:    sourceLabel,
+		RightColHeader: rightColHeader,
+		DeleteBtnLabel: deleteBtnLabel,
 		Shelved:        shelvedPane,
 		Archived:       archPane,
 		Rows:           rows,
@@ -922,11 +1109,16 @@ func formatM4BValidTooltip(v media.M4BValidation) string {
 	return strings.Join(parts, " · ")
 }
 
-func buildArchiveDeleteConfirm(relPath, size string, verified bool) string {
-	if verified {
-		return fmt.Sprintf("Delete archived copy %q (%s) from archive_dir? Your verified shelved Library M4B will NOT be touched.", relPath, size)
+func buildArchiveDeleteConfirm(bucket pipeline.HoldingBucket, relPath, size string, verified bool) string {
+	dirLabel, _, _ := holdingBucketCopy(bucket)
+	kindLabel := "archived copy"
+	if bucket == pipeline.HoldingBucketDuplicates {
+		kindLabel = "duplicate copy"
 	}
-	return fmt.Sprintf("WARNING: No valid shelved M4B was confirmed for %q (%s). Permanently delete this archived copy from archive_dir anyway?", relPath, size)
+	if verified {
+		return fmt.Sprintf("Delete %s %q (%s) from %s? Your verified shelved Library M4B will NOT be touched.", kindLabel, relPath, size, dirLabel)
+	}
+	return fmt.Sprintf("WARNING: No valid shelved M4B was confirmed for %q (%s). Permanently delete this %s from %s anyway?", relPath, size, kindLabel, dirLabel)
 }
 
 func sortArchiveRows(rows []archiveRowVM, sortBy, sortDir string) {

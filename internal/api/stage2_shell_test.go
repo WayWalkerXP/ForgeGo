@@ -28,7 +28,7 @@ func TestStage2_FourTabPrimaryNavAndHeaderUtilities(t *testing.T) {
 		t.Fatalf("sse-connect count = %d, want 1", got)
 	}
 
-	// Primary <nav class="nav-tabs"> contains strictly 4 workflow tabs: Incoming, Library, Review, Archive.
+	// Primary <nav class="nav-tabs"> contains strictly 4 workflow tabs: Incoming, Library, Review, Holding.
 	navStart := strings.Index(html, `<nav class="nav-tabs"`)
 	navEnd := strings.Index(html[navStart:], `</nav>`)
 	if navStart < 0 || navEnd < 0 {
@@ -38,7 +38,7 @@ func TestStage2_FourTabPrimaryNavAndHeaderUtilities(t *testing.T) {
 	if got := strings.Count(navHTML, `class="nav-tab `); got != 4 {
 		t.Fatalf("primary nav-tab count = %d, want 4\nnav:\n%s", got, navHTML)
 	}
-	for _, want := range []string{`href="/"`, `Incoming`, `href="/library"`, `Library`, `href="/review"`, `Review`, `href="/archive"`, `Archive`} {
+	for _, want := range []string{`href="/"`, `Incoming`, `href="/library"`, `Library`, `href="/review"`, `Review`, `href="/holding"`, `Holding`} {
 		if !strings.Contains(navHTML, want) {
 			t.Errorf("primary nav missing %q", want)
 		}

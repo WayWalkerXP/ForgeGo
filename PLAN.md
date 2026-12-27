@@ -6,7 +6,7 @@ ForgeGo 0.2 completes the `Incoming` ingest workflow and introduces library-wide
 
 ### Architectural Guardrails
 1. **Navigation Budget (No Tab Creep):**
-   - Primary top navigation shrinks from 6 tabs to 4 workflow tabs: **`Incoming`**, **`Library`**, **`Review`**, **`Archive`**.
+   - Primary top navigation shrinks from 6 tabs to 4 workflow tabs: **`Incoming`**, **`Library`**, **`Review`**, **`Holding`** (with `Archive` and `Duplicates` lenses inside `Holding`).
    - System utilities move to right-aligned header chrome: **`Jobs`** becomes a live SSE status pill (idle vs. active worker count) and **`Settings`** becomes a compact gear icon. Existing `/jobs` and `/settings` pages remain intact.
    - All library management features live as segmented **lenses** inside `Library`: **`All Books` | `Series` | `Duplicates` | `Health`**.
 2. **State & Mutation Semantics:**

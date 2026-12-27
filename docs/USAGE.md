@@ -85,7 +85,7 @@ Available placeholders: `<author>`, `<album>`, `<title>`, `<subtitle>`, `<series
 The Web UI is served at `http://<host>:<port>/` with a **Gruvbox Dark** default and a **Theme** button in the top bar for Gruvbox Light. Live updates stream automatically over `/api/events` (SSE).
 
 ### Top Bar Controls
-- **Primary Workflow Tabs:** `Incoming`, `Library`, `Review` (pending proposal badge), and `Archive` (all updated live via SSE).
+- **Primary Workflow Tabs:** `Incoming`, `Library`, `Review` (pending proposal badge), and `Holding` (combined `archive_dir` + `duplicates_dir` item count, all updated live via SSE).
 - **Right-Aligned Actions & Utilities:** `Scan Incoming`, `Run Ready`, live **Jobs** status pill (calm `Idle` vs pulsing `N active`, linking to `/jobs`), **Settings** gear icon (linking to `/settings`), `Theme` (Gruvbox Dark/Light toggle), and SSE connection indicator.
 
 ### Views & Keyboard Shortcuts
@@ -112,10 +112,11 @@ The Web UI is served at `http://<host>:<port>/` with a **Gruvbox Dark** default 
 3. **Jobs & History (`/jobs`):**
    - **Live Job Queue:** Real-time SSE progress bars (`queued`/`running`/`done`/`failed`/`cancelled`), per-book progress, `Started` / `End` / live `Duration`, error details, and **Cancel** buttons.
    - **Operations History:** Audit trail of every `tag_write`, `move`, `convert`, `ai_apply`, `normalize`, `normalize_failed`, and `revert` operation with one-click **Revert** on succeeded mutations.
-4. **Archive (`/archive`):**
-   - Lists converted original files/folders (and processed `.zip`/`.tar` archives) sitting in `paths.archive_dir` alongside their matched shelved Library book.
+4. **Holding (`/holding`, alias `/archive`):**
+   - Segmented two-lens workspace (**Archive** `?lens=archive` for `paths.archive_dir` | **Duplicates** `?lens=duplicates` for `paths.duplicates_dir` / `<incoming_dir>/duplicates`) keeping `#mini-player` outside swapped regions so playback continues across lens switches.
+   - Lists converted originals / retired library copies (`Archive`) or set-aside incoming duplicates (`Duplicates`) alongside their matched shelved Library book.
    - Confirms on-disk existence of the shelved copy (**✓ Shelved** / **Missing on Disk** / **Not Shelved**) and verifies `.m4b` container integrity via pure-Go ISO-BMFF structural checks (**✓ Valid M4B** / **✕ Invalid M4B**).
-   - Provides a leftmost **Reviewed** (`○`/`✓`) toggle persisted in SQLite with a **Delete Reviewed** toolbar button for batch cleanup, per-row **▶** playback of the shelved `.m4b`, side-by-side **Compare** modal (live tags, cover art resolution, codec/bitrate/channels, chapters, duration, and file size), and per-row **Delete** to remove only the archived copy in `archive_dir` once verified.
+   - Provides a leftmost **Reviewed** (`○`/`✓`) toggle persisted per lens in SQLite with a scoped **Delete Reviewed** toolbar button for batch cleanup, per-row **▶** playback (shelved `.m4b` or direct holding audio sample), side-by-side **Compare** modal (live tags, cover art resolution, codec/bitrate/channels, chapters, duration, file size, and **▶ Play Shelved** / **▶ Sample** buttons for both copies), and per-row **Delete** to remove only the copy in `archive_dir` or `duplicates_dir` once verified.
 5. **Settings (`/settings`):**
    - Enable/disable AI cleanup, choose active and fallback providers (`local` OpenAI-compatible and/or `gemini`), and tune `auto_apply_threshold`.
    - Enter endpoint URL + API key, then click **Fetch Models** to query the live `/v1/models` or Gemini `/v1beta/models` endpoint and choose a model from the populated dropdown.

@@ -83,13 +83,7 @@
     applyRowSelection(forgeId, false);
   };
 
-  window.openPlayer = async function (bookId, relTrackPath) {
-    if (!bookId) return;
-    let playerUrl = "/ui/player/" + encodeURIComponent(bookId);
-    if (relTrackPath) {
-      playerUrl += "?track=" + encodeURIComponent(relTrackPath);
-    }
-
+  async function loadPlayerFromUrl(playerUrl) {
     if ("documentPictureInPicture" in window) {
       try {
         let pipWin = window.documentPictureInPicture.window;
@@ -143,6 +137,22 @@
         if (mp) mp.innerHTML = await resp.text();
       }
     }
+  }
+
+  window.openPlayer = async function (bookId, relTrackPath) {
+    if (!bookId) return;
+    let playerUrl = "/ui/player/" + encodeURIComponent(bookId);
+    if (relTrackPath) {
+      playerUrl += "?track=" + encodeURIComponent(relTrackPath);
+    }
+    return loadPlayerFromUrl(playerUrl);
+  };
+
+  window.openHoldingPlayer = async function (entryId, lens) {
+    if (!entryId) return;
+    const bucket = lens === "duplicates" ? "duplicates" : "archive";
+    const playerUrl = "/ui/archive/" + encodeURIComponent(entryId) + "/player?lens=" + encodeURIComponent(bucket);
+    return loadPlayerFromUrl(playerUrl);
   };
 
   window.forgeCloseModal = function () {

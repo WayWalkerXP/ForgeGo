@@ -174,7 +174,8 @@ func TestArchiveTab_ValidationComparePlayAndDelete(t *testing.T) {
 		t.Fatalf("RecordOperation missing: %v", err)
 	}
 
-	// Verify 4-tab primary nav order (Incoming, Library, Review, Archive) followed by right-aligned Jobs & Settings.
+	// Verify 4-tab primary nav order (Incoming, Library, Review, Holding) followed by right-aligned Jobs & Settings.
+	// Also verify legacy GET /archive alias works seamlessly.
 	pageRec := httptest.NewRecorder()
 	srv.ServeHTTP(pageRec, httptest.NewRequest(http.MethodGet, "/archive", nil))
 	if pageRec.Code != http.StatusOK {
@@ -183,11 +184,11 @@ func TestArchiveTab_ValidationComparePlayAndDelete(t *testing.T) {
 	html := pageRec.Body.String()
 
 	reviewPos := strings.Index(html, `href="/review"`)
-	archPos := strings.Index(html, `href="/archive"`)
+	archPos := strings.Index(html, `href="/holding"`)
 	jobsPos := strings.Index(html, `href="/jobs"`)
 	settingsPos := strings.Index(html, `href="/settings"`)
 	if !(reviewPos > 0 && archPos > reviewPos && jobsPos > archPos && settingsPos > jobsPos) {
-		t.Errorf("expected 4-tab nav ending with Archive followed by right-aligned Jobs & Settings (review=%d archive=%d jobs=%d settings=%d)", reviewPos, archPos, jobsPos, settingsPos)
+		t.Errorf("expected 4-tab nav ending with Holding followed by right-aligned Jobs & Settings (review=%d holding=%d jobs=%d settings=%d)", reviewPos, archPos, jobsPos, settingsPos)
 	}
 
 	validEntryID := pipeline.ArchiveEntryID("Dune Original.m4b")
@@ -375,5 +376,159 @@ func TestArchiveTab_ReviewedToggleAndDeleteReviewed(t *testing.T) {
 	}
 	if _, err := os.Stat(fileB); !os.IsNotExist(err) {
 		t.Fatalf("expected Book B deleted via REST bulk delete, stat err = %v", err)
+	}
+}
+
+func TestHoldingTab_ArchiveAndDuplicatesLensesAudioAndIsolation(t *testing.T) {
+	t.Parallel()
+	if _, err := exec.LookPath("ffmpeg"); err != nil {
+		t.Skip("ffmpeg not available")
+	}
+
+	srv, st, inDir, archDir, libDir := setupArchiveTestServer(t)
+	ctx := context.Background()
+
+	dupDir := filepath.Join(inDir, "duplicates")
+	if err := os.MkdirAll(dupDir, 0o755); err != nil {
+		t.Fatalf("mkdir dupDir: %v", err)
+	}
+
+	// 1 archived item in archive_dir
+	archFile := filepath.Join(archDir, "ArchivedBook.mp3")
+	if err := os.WriteFile(archFile, []byte("archived-bytes"), 0o644); err != nil {
+		t.Fatalf("write archFile: %v", err)
+	}
+	archID := pipeline.HoldingEntryID(pipeline.HoldingBucketArchive, "ArchivedBook.mp3")
+
+	// 2 duplicate items in duplicates_dir (one matched to a real shelved M4B, one unmatched MP3)
+	shelvedID, _ := identity.NewForgeID()
+	shelvedRel := "Frank Herbert/Dune/Dune.m4b"
+	shelvedFull := filepath.Join(libDir, filepath.FromSlash(shelvedRel))
+	createTestM4BFile(t, shelvedFull, "Dune", "Frank Herbert")
+	if _, err := st.CreateBook(ctx, store.Book{
+		ForgeID:      shelvedID,
+		Disposition:  store.DispositionShelved,
+		RelativePath: shelvedRel,
+		Author:       "Frank Herbert",
+		Title:        "Dune",
+		Format:       "m4b",
+	}); err != nil {
+		t.Fatalf("CreateBook: %v", err)
+	}
+
+	dupM4B := filepath.Join(dupDir, "Dune Dup.m4b")
+	createTestM4BFile(t, dupM4B, "Dune", "Frank Herbert")
+	dupMP3 := filepath.Join(dupDir, "Unmatched Dup.mp3")
+	if err := os.WriteFile(dupMP3, []byte("unmatched-dup-bytes"), 0o644); err != nil {
+		t.Fatalf("write dupMP3: %v", err)
+	}
+	dupM4BID := pipeline.HoldingEntryID(pipeline.HoldingBucketDuplicates, "Dune Dup.m4b")
+	dupMP3ID := pipeline.HoldingEntryID(pipeline.HoldingBucketDuplicates, "Unmatched Dup.mp3")
+
+	// 1. GET /holding?lens=duplicates renders combined Holding nav count (3), lens pills (1 Archive, 2 Duplicates),
+	// Duplicate Source columns, direct holding player for unmatched duplicate, and keeps #mini-player outside </main>.
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/holding?lens=duplicates", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /holding?lens=duplicates status = %d, want 200", rec.Code)
+	}
+	html := rec.Body.String()
+	for _, want := range []string{
+		`id="holding-lens-root"`,
+		`data-active-lens="duplicates"`,
+		`id="nav-pill-archive" class="pill">3</span>`,
+		`id="holding-lens-pill-archive" class="pill">1</span>`,
+		`id="holding-lens-pill-duplicates" class="pill">2</span>`,
+		`Duplicate Source`,
+		`Dune Dup.m4b`,
+		`Unmatched Dup.mp3`,
+		`openPlayer('` + shelvedID + `')`,
+		`openHoldingPlayer('` + dupMP3ID + `', 'duplicates')`,
+		`<div id="mini-player"></div>`,
+	} {
+		if !strings.Contains(html, want) {
+			t.Errorf("GET /holding?lens=duplicates missing %q", want)
+		}
+	}
+	if strings.Index(html, `</main>`) > strings.Index(html, `<div id="mini-player"></div>`) {
+		t.Errorf("expected #mini-player outside </main>")
+	}
+
+	// 2. HTMX lens fragment endpoint swaps cleanly without full page chrome or #mini-player.
+	lensRec := httptest.NewRecorder()
+	srv.ServeHTTP(lensRec, httptest.NewRequest(http.MethodGet, "/ui/holding/lens?lens=duplicates", nil))
+	if lensRec.Code != http.StatusOK {
+		t.Fatalf("GET /ui/holding/lens?lens=duplicates status = %d, want 200", lensRec.Code)
+	}
+	lensHTML := lensRec.Body.String()
+	if !strings.Contains(lensHTML, `Dune Dup.m4b`) || strings.Contains(lensHTML, `<html`) || strings.Contains(lensHTML, `id="mini-player"`) {
+		t.Errorf("unexpected /ui/holding/lens fragment")
+	}
+
+	// 3. Compare modal for duplicates lens shows SET-ASIDE DUPLICATE and Sample Duplicate button.
+	cmpRec := httptest.NewRecorder()
+	srv.ServeHTTP(cmpRec, httptest.NewRequest(http.MethodGet, "/ui/archive/"+dupM4BID+"/compare?lens=duplicates", nil))
+	if cmpRec.Code != http.StatusOK {
+		t.Fatalf("GET compare duplicates status = %d, want 200", cmpRec.Code)
+	}
+	cmpHTML := cmpRec.Body.String()
+	for _, want := range []string{
+		`Duplicate vs. Shelved Metadata`,
+		`SET-ASIDE DUPLICATE (duplicates_dir)`,
+		`openHoldingPlayer('` + dupM4BID + `', 'duplicates')`,
+		`Delete Copy in duplicates_dir`,
+	} {
+		if !strings.Contains(cmpHTML, want) {
+			t.Errorf("duplicates compare modal missing %q", want)
+		}
+	}
+
+	// 4. Direct holding audio streaming supports Content-Type: audio/mp4 for M4B and HTTP Range 206.
+	audRec := httptest.NewRecorder()
+	srv.ServeHTTP(audRec, httptest.NewRequest(http.MethodGet, "/api/archive/"+dupM4BID+"/audio?lens=duplicates", nil))
+	if audRec.Code != http.StatusOK || audRec.Header().Get("Content-Type") != "audio/mp4" {
+		t.Fatalf("GET holding audio = (%d, %q), want (200, audio/mp4)", audRec.Code, audRec.Header().Get("Content-Type"))
+	}
+	rangeReq := httptest.NewRequest(http.MethodGet, "/api/archive/"+dupM4BID+"/audio?lens=duplicates", nil)
+	rangeReq.Header.Set("Range", "bytes=0-15")
+	rangeRec := httptest.NewRecorder()
+	srv.ServeHTTP(rangeRec, rangeReq)
+	if rangeRec.Code != http.StatusPartialContent {
+		t.Fatalf("Range holding audio status = %d, want 206", rangeRec.Code)
+	}
+	plyRec := httptest.NewRecorder()
+	srv.ServeHTTP(plyRec, httptest.NewRequest(http.MethodGet, "/ui/archive/"+dupM4BID+"/player?lens=duplicates", nil))
+	if plyRec.Code != http.StatusOK || !strings.Contains(plyRec.Body.String(), `/api/archive/`+dupM4BID+`/audio?lens=duplicates`) {
+		t.Fatalf("GET holding player unexpected: code=%d body=%s", plyRec.Code, plyRec.Body.String())
+	}
+
+	// 5. Mark 1 archive item and 1 duplicate item reviewed; batch-delete duplicates ONLY.
+	srv.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/ui/archive/"+archID+"/reviewed?lens=archive", nil))
+	srv.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/ui/archive/"+dupMP3ID+"/reviewed?lens=duplicates", nil))
+
+	bulkRec := httptest.NewRecorder()
+	srv.ServeHTTP(bulkRec, httptest.NewRequest(http.MethodPost, "/ui/archive/delete-reviewed?lens=duplicates", nil))
+	if bulkRec.Code != http.StatusOK {
+		t.Fatalf("POST delete-reviewed duplicates status = %d, want 200", bulkRec.Code)
+	}
+	if _, err := os.Stat(dupMP3); !os.IsNotExist(err) {
+		t.Fatalf("expected reviewed duplicate deleted")
+	}
+	if _, err := os.Stat(dupM4B); err != nil {
+		t.Fatalf("expected unreviewed duplicate kept: %v", err)
+	}
+	if _, err := os.Stat(archFile); err != nil {
+		t.Fatalf("expected archived file untouched: %v", err)
+	}
+	bulkHTML := bulkRec.Body.String()
+	for _, want := range []string{
+		`Deleted 1 reviewed duplicate item`,
+		`<span id="nav-pill-archive" class="pill" hx-swap-oob="outerHTML">2</span>`,
+		`<span id="holding-lens-pill-archive" class="pill" hx-swap-oob="outerHTML">1</span>`,
+		`<span id="holding-lens-pill-duplicates" class="pill" hx-swap-oob="outerHTML">1</span>`,
+	} {
+		if !strings.Contains(bulkHTML, want) {
+			t.Errorf("duplicates bulk delete missing %q\nbody:\n%s", want, bulkHTML)
+		}
 	}
 }

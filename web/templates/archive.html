@@ -4,10 +4,10 @@
         class="btn btn-danger"
         {{if eq .Count 0}}
           disabled
-          title="Mark archived items as reviewed (✓) to enable batch deletion"
+          title="Mark items as reviewed (✓) to enable batch deletion"
         {{else}}
-          title="Permanently delete all reviewed items from archive_dir"
-          hx-post="/ui/archive/delete-reviewed"
+          title="Permanently delete all reviewed items from {{if eq .Bucket "duplicates"}}duplicates_dir{{else}}archive_dir{{end}}"
+          hx-post="/ui/archive/delete-reviewed?lens={{.Bucket}}"
           hx-target="#modal-root"
           hx-swap="innerHTML"
           hx-confirm="{{.ConfirmMsg}}"
@@ -16,18 +16,48 @@
 </button>
 {{end}}
 
-{{define "archive_view"}}
+{{define "holding_lens_bar"}}
+<div class="lens-bar" role="tablist" aria-label="Holding lenses">
+  <a class="lens-seg {{if ne .HoldingLens "duplicates"}}active{{end}}"
+     role="tab"
+     aria-selected="{{if ne .HoldingLens "duplicates"}}true{{else}}false{{end}}"
+     href="/holding?lens=archive"
+     hx-get="/ui/holding/lens?lens=archive"
+     hx-target="#holding-lens-root"
+     hx-swap="innerHTML"
+     hx-push-url="/holding?lens=archive"
+     title="Converted originals and retired library copies in archive_dir">
+    Archive <span id="holding-lens-pill-archive" class="pill">{{.Counts.ArchivedItems}}</span>
+  </a>
+  <a class="lens-seg {{if eq .HoldingLens "duplicates"}}active{{end}}"
+     role="tab"
+     aria-selected="{{if eq .HoldingLens "duplicates"}}true{{else}}false{{end}}"
+     href="/holding?lens=duplicates"
+     hx-get="/ui/holding/lens?lens=duplicates"
+     hx-target="#holding-lens-root"
+     hx-swap="innerHTML"
+     hx-push-url="/holding?lens=duplicates"
+     title="Set-aside incoming duplicates in duplicates_dir">
+    Duplicates <span id="holding-lens-pill-duplicates" class="pill">{{.Counts.DuplicateItems}}</span>
+  </a>
+</div>
+{{end}}
+
+{{define "holding_lens_content"}}
 <div class="toolbar">
   <div class="toolbar-group">
+    {{template "holding_lens_bar" .}}
+    <span class="toolbar-divider" aria-hidden="true"></span>
     <form id="book-filter-form"
           class="toolbar-group"
           hx-get="/ui/archive/table"
           hx-target="#archive-table-body"
           hx-trigger="input changed delay:200ms from:#book-search, change from:#archive-status, forgeSortChanged from:body, forgePageChanged from:body"
           onsubmit="return false;">
-      <input id="book-search" type="text" name="q" value="{{.Search}}" placeholder="Filter archived path, author, title, ASIN, FORGE_ID… (/)" style="width: 280px;">
+      <input id="holding-lens" type="hidden" name="lens" value="{{.HoldingLens}}">
+      <input id="book-search" type="text" name="q" value="{{.Search}}" placeholder="{{if eq .HoldingLens "duplicates"}}Filter duplicate path, author, title, ASIN, FORGE_ID… (/){{else}}Filter archived path, author, title, ASIN, FORGE_ID… (/){{end}}" style="width: 260px;">
       <select id="archive-status" name="status">
-        <option value="">All archived</option>
+        <option value="">{{if eq .HoldingLens "duplicates"}}All duplicates{{else}}All archived{{end}}</option>
         <option value="reviewed" {{if eq .StatusFilter "reviewed"}}selected{{end}}>reviewed</option>
         <option value="verified" {{if eq .StatusFilter "verified"}}selected{{end}}>verified (shelved + valid M4B)</option>
         <option value="attention" {{if eq .StatusFilter "attention"}}selected{{end}}>needs attention</option>
@@ -43,7 +73,7 @@
   <div class="toolbar-group">
     <div id="table-pager" class="pager-group">{{template "table_pager" .Pager}}</div>
     {{if .ArchiveDirPath}}
-      <span class="muted" title="Configured paths.archive_dir">· <code>{{.ArchiveDirPath}}</code></span>
+      <span class="muted" title="{{if eq .HoldingLens "duplicates"}}Effective duplicates_dir{{else}}Configured paths.archive_dir{{end}}">· <code>{{.ArchiveDirPath}}</code></span>
     {{end}}
     {{template "keys_button"}}
   </div>
@@ -51,21 +81,25 @@
 
 {{if not .ArchiveDirConfigured}}
   <div class="empty-state">
-    <code>paths.archive_dir</code> is not configured in <code>config.yaml</code>. Configure an archive directory to keep converted originals here for verification before cleanup.
+    {{if eq .HoldingLens "duplicates"}}
+      <code>paths.duplicates_dir</code> (and <code>paths.incoming_dir</code>) is not configured in <code>config.yaml</code>.
+    {{else}}
+      <code>paths.archive_dir</code> is not configured in <code>config.yaml</code>. Configure an archive directory to keep converted originals here for verification before cleanup.
+    {{end}}
   </div>
 {{else}}
 <div class="table-wrap"
      hx-get="/ui/archive/table"
-     hx-include="#book-search,#archive-status,#book-sort,#book-dir,#book-page"
+     hx-include="#holding-lens,#book-search,#archive-status,#book-sort,#book-dir,#book-page"
      hx-trigger="sse:book.updated, sse:operation.recorded, sse:operation.reverted, forgeArchiveUpdated from:body"
      hx-target="#archive-table-body">
   <table class="dense">
     <thead>
       <tr>
         <th class="col-arch-reviewed sortable" data-sort="reviewed" onclick="forgeToggleSort(this)" title="Reviewed and marked for batch deletion (click to sort)">Reviewed<span class="sort-ind"></span></th>
-        <th class="col-arch-path sortable" data-sort="archive" onclick="forgeToggleSort(this)">Archived Source<span class="sort-ind"></span></th>
+        <th class="col-arch-path sortable" data-sort="archive" onclick="forgeToggleSort(this)">{{if eq .HoldingLens "duplicates"}}Duplicate Source{{else}}Archived Source{{end}}<span class="sort-ind"></span></th>
         <th class="col-arch-fmt">Source Fmt</th>
-        <th class="col-arch-size sortable" data-sort="size" onclick="forgeToggleSort(this)" style="text-align: right;">Arch Size<span class="sort-ind"></span></th>
+        <th class="col-arch-size sortable" data-sort="size" onclick="forgeToggleSort(this)" style="text-align: right;">{{if eq .HoldingLens "duplicates"}}Dup Size{{else}}Arch Size{{end}}<span class="sort-ind"></span></th>
         <th class="col-arch-book sortable" data-sort="book" onclick="forgeToggleSort(this)">Shelved Book<span class="sort-ind"></span></th>
         <th class="col-arch-shelved sortable" data-sort="shelved" onclick="forgeToggleSort(this)">Shelved Copy<span class="sort-ind"></span></th>
         <th class="col-arch-m4b sortable" data-sort="m4b" onclick="forgeToggleSort(this)" title="Pure-Go ISO-BMFF M4B container integrity verification">M4B Integrity<span class="sort-ind"></span></th>
@@ -74,9 +108,15 @@
       </tr>
     </thead>
     <tbody id="archive-table-body">
-      {{template "archive_rows" .ArchiveRows}}
+      {{template "archive_rows" .HoldingRows}}
     </tbody>
   </table>
 </div>
 {{end}}
+{{end}}
+
+{{define "archive_view"}}
+<div id="holding-lens-root" class="lens-workspace" data-active-lens="{{.HoldingLens}}">
+  {{template "holding_lens_content" .}}
+</div>
 {{end}}

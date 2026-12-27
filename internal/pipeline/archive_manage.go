@@ -19,6 +19,22 @@ import (
 	"github.com/waywalkerxp/forgego/internal/store"
 )
 
+// HoldingBucket identifies which non-library holding directory is being managed.
+type HoldingBucket string
+
+const (
+	HoldingBucketArchive    HoldingBucket = "archive"
+	HoldingBucketDuplicates HoldingBucket = "duplicates"
+)
+
+// NormalizeHoldingBucket maps a raw lens/bucket parameter to a valid HoldingBucket.
+func NormalizeHoldingBucket(raw string) HoldingBucket {
+	if strings.EqualFold(strings.TrimSpace(raw), string(HoldingBucketDuplicates)) {
+		return HoldingBucketDuplicates
+	}
+	return HoldingBucketArchive
+}
+
 type cachedArchiveMatch struct {
 	modUnixNano int64
 	totalBytes  int64
@@ -27,6 +43,7 @@ type cachedArchiveMatch struct {
 }
 
 type rawArchiveTarget struct {
+	Bucket     HoldingBucket
 	EntryID    string
 	RelPath    string
 	AbsPath    string
@@ -34,9 +51,10 @@ type rawArchiveTarget struct {
 	TotalBytes int64
 }
 
-// ArchiveEntry represents one archived original file, multi-track folder, or
-// raw archive (.zip/.tar) sitting in archive_dir alongside its matched shelved copy.
+// ArchiveEntry represents one set-aside file, multi-track folder, or raw archive
+// (.zip/.tar) sitting in archive_dir or duplicates_dir alongside its matched shelved copy.
 type ArchiveEntry struct {
+	Bucket        HoldingBucket
 	EntryID       string
 	RelPath       string
 	AbsPath       string
@@ -61,18 +79,53 @@ func ArchiveEntryID(relPath string) string {
 	return hex.EncodeToString(sum[:8])
 }
 
+// HoldingEntryID computes a deterministic opaque identifier scoped to bucket so
+// identical filenames in archive_dir and duplicates_dir never collide in archive_reviews.
+func HoldingEntryID(bucket HoldingBucket, relPath string) string {
+	norm := filepath.ToSlash(strings.TrimSpace(relPath))
+	if NormalizeHoldingBucket(string(bucket)) == HoldingBucketDuplicates {
+		sum := sha256.Sum256([]byte("duplicates:" + norm))
+		return hex.EncodeToString(sum[:8])
+	}
+	return ArchiveEntryID(norm)
+}
+
+// HoldingBucketDir returns the configured filesystem root for bucket and whether
+// it is configured (even if the directory has not been created on disk yet).
+func (p *Pipeline) HoldingBucketDir(bucket HoldingBucket) (string, bool) {
+	switch NormalizeHoldingBucket(string(bucket)) {
+	case HoldingBucketDuplicates:
+		if d := strings.TrimSpace(p.cfg.Paths.DuplicatesDir); d != "" {
+			return d, true
+		}
+		if in := strings.TrimSpace(p.cfg.Paths.IncomingDir); in != "" {
+			return filepath.Join(in, "duplicates"), true
+		}
+		return "", false
+	default:
+		d := strings.TrimSpace(p.cfg.Paths.ArchiveDir)
+		return d, d != ""
+	}
+}
+
 // CountArchiveEntries returns a fast count of archived audiobooks and raw archives
 // currently present in archive_dir (returns 0 if unconfigured or missing).
 func (p *Pipeline) CountArchiveEntries() int {
-	archiveDir := strings.TrimSpace(p.cfg.Paths.ArchiveDir)
-	if archiveDir == "" {
+	return p.CountHoldingEntries(HoldingBucketArchive)
+}
+
+// CountHoldingEntries returns a fast count of audiobooks and raw archives sitting
+// inside the given holding bucket directory (returns 0 if unconfigured or missing).
+func (p *Pipeline) CountHoldingEntries(bucket HoldingBucket) int {
+	dir, ok := p.HoldingBucketDir(bucket)
+	if !ok || dir == "" {
 		return 0
 	}
-	info, err := os.Stat(archiveDir)
+	info, err := os.Stat(dir)
 	if err != nil || !info.IsDir() {
 		return 0
 	}
-	res, err := Scan(archiveDir)
+	res, err := ScanDir(dir, false)
 	if err != nil {
 		return 0
 	}
@@ -82,40 +135,47 @@ func (p *Pipeline) CountArchiveEntries() int {
 // ListArchiveEntries scans archive_dir and correlates each archived item with its
 // corresponding shelved book in SQLite and on disk.
 func (p *Pipeline) ListArchiveEntries(ctx context.Context) ([]ArchiveEntry, error) {
-	archiveDir := strings.TrimSpace(p.cfg.Paths.ArchiveDir)
-	if archiveDir == "" {
+	return p.ListHoldingEntries(ctx, HoldingBucketArchive)
+}
+
+// ListHoldingEntries scans either archive_dir or duplicates_dir and correlates each
+// item with its corresponding shelved book in SQLite and on disk.
+func (p *Pipeline) ListHoldingEntries(ctx context.Context, bucket HoldingBucket) ([]ArchiveEntry, error) {
+	bucket = NormalizeHoldingBucket(string(bucket))
+	rootDir, ok := p.HoldingBucketDir(bucket)
+	if !ok || rootDir == "" {
 		return nil, nil
 	}
-	absArchiveDir, err := filepath.Abs(archiveDir)
+	absRootDir, err := filepath.Abs(rootDir)
 	if err != nil {
-		return nil, fmt.Errorf("resolving archive_dir: %w", err)
+		return nil, fmt.Errorf("resolving %s dir: %w", bucket, err)
 	}
-	absArchiveDir = filepath.Clean(absArchiveDir)
+	absRootDir = filepath.Clean(absRootDir)
 
-	info, err := os.Stat(absArchiveDir)
+	info, err := os.Stat(absRootDir)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, nil
 		}
-		return nil, fmt.Errorf("stat archive_dir %q: %w", absArchiveDir, err)
+		return nil, fmt.Errorf("stat %s dir %q: %w", bucket, absRootDir, err)
 	}
 	if !info.IsDir() {
-		return nil, fmt.Errorf("archive_dir %q is not a directory", absArchiveDir)
+		return nil, fmt.Errorf("%s dir %q is not a directory", bucket, absRootDir)
 	}
 
-	scanRes, err := Scan(absArchiveDir)
+	scanRes, err := ScanDir(absRootDir, false)
 	if err != nil {
-		return nil, fmt.Errorf("scanning archive_dir: %w", err)
+		return nil, fmt.Errorf("scanning %s dir: %w", bucket, err)
 	}
 	if len(scanRes.Candidates) == 0 && len(scanRes.Archives) == 0 {
 		return nil, nil
 	}
 
-	// Load books, review flags, and convert operations once for fast O(1) in-memory matching.
+	// Load books, review flags, and linkage records once for fast O(1) in-memory matching.
 	reviewedSet, _ := p.store.ListReviewedArchiveIDs(ctx)
 	allBooks, err := p.store.ListBooks(ctx, store.BookFilter{Limit: 0})
 	if err != nil {
-		return nil, fmt.Errorf("listing books for archive matching: %w", err)
+		return nil, fmt.Errorf("listing books for %s matching: %w", bucket, err)
 	}
 	booksByID := make(map[string]store.Book, len(allBooks))
 	shelvedByASIN := make(map[string]store.Book)
@@ -132,22 +192,47 @@ func (p *Pipeline) ListArchiveEntries(ctx context.Context) ([]ArchiveEntry, erro
 		}
 	}
 
-	convertByAbs := make(map[string]string)
-	convertByRel := make(map[string]string)
-	if convOps, opErr := p.store.ListActiveOperationsByType(ctx, store.OperationConvert); opErr == nil {
-		for _, op := range convOps {
-			var snap ConvertSnapshot
-			if err := json.Unmarshal([]byte(op.AfterJSON), &snap); err != nil || strings.TrimSpace(snap.ArchivePath) == "" {
-				continue
+	linkedByAbs := make(map[string]string)
+	linkedByRel := make(map[string]string)
+	linkedSource := "convert_op"
+
+	if bucket == HoldingBucketArchive {
+		if convOps, opErr := p.store.ListActiveOperationsByType(ctx, store.OperationConvert); opErr == nil {
+			for _, op := range convOps {
+				var snap ConvertSnapshot
+				if err := json.Unmarshal([]byte(op.AfterJSON), &snap); err != nil || strings.TrimSpace(snap.ArchivePath) == "" {
+					continue
+				}
+				cleanArch := filepath.Clean(snap.ArchivePath)
+				if _, exists := linkedByAbs[cleanArch]; !exists {
+					linkedByAbs[cleanArch] = op.ForgeID
+				}
+				if rel, relErr := filepath.Rel(absRootDir, cleanArch); relErr == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+					relSlash := filepath.ToSlash(rel)
+					if _, exists := linkedByRel[relSlash]; !exists {
+						linkedByRel[relSlash] = op.ForgeID
+					}
+				}
 			}
-			cleanArch := filepath.Clean(snap.ArchivePath)
-			if _, exists := convertByAbs[cleanArch]; !exists {
-				convertByAbs[cleanArch] = op.ForgeID
-			}
-			if rel, relErr := filepath.Rel(absArchiveDir, cleanArch); relErr == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-				relSlash := filepath.ToSlash(rel)
-				if _, exists := convertByRel[relSlash]; !exists {
-					convertByRel[relSlash] = op.ForgeID
+		}
+	} else {
+		linkedSource = "duplicate_conflict"
+		if conflicts, cErr := p.store.ListDuplicateConflicts(ctx, false); cErr == nil {
+			for _, c := range conflicts {
+				for _, rawPath := range []string{c.PathB, c.PathA} {
+					if strings.TrimSpace(rawPath) == "" {
+						continue
+					}
+					cleanPath := filepath.Clean(rawPath)
+					if _, exists := linkedByAbs[cleanPath]; !exists {
+						linkedByAbs[cleanPath] = c.ForgeID
+					}
+					if rel, relErr := filepath.Rel(absRootDir, cleanPath); relErr == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+						relSlash := filepath.ToSlash(rel)
+						if _, exists := linkedByRel[relSlash]; !exists {
+							linkedByRel[relSlash] = c.ForgeID
+						}
+					}
 				}
 			}
 		}
@@ -160,7 +245,7 @@ func (p *Pipeline) ListArchiveEntries(ctx context.Context) ([]ArchiveEntry, erro
 			return nil, err
 		}
 		absPath := filepath.Clean(cand.Path)
-		rel, err := filepath.Rel(absArchiveDir, absPath)
+		rel, err := filepath.Rel(absRootDir, absPath)
 		if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 			continue
 		}
@@ -172,8 +257,10 @@ func (p *Pipeline) ListArchiveEntries(ctx context.Context) ([]ArchiveEntry, erro
 			format = strings.TrimPrefix(strings.ToLower(filepath.Ext(cand.Files[0])), ".")
 		}
 
+		entryID := HoldingEntryID(bucket, relSlash)
 		entry := ArchiveEntry{
-			EntryID:    ArchiveEntryID(relSlash),
+			Bucket:     bucket,
+			EntryID:    entryID,
 			RelPath:    relSlash,
 			AbsPath:    absPath,
 			IsFolder:   cand.IsFolder,
@@ -182,10 +269,10 @@ func (p *Pipeline) ListArchiveEntries(ctx context.Context) ([]ArchiveEntry, erro
 			TrackCount: len(cand.Files),
 			TotalBytes: totalBytes,
 			ModTime:    modTime,
-			Reviewed:   reviewedSet[ArchiveEntryID(relSlash)],
+			Reviewed:   reviewedSet[entryID],
 		}
 
-		matched, source := p.matchArchiveEntry(ctx, entry, booksByID, shelvedByASIN, shelvedByAuthorTitle, convertByAbs, convertByRel)
+		matched, source := p.matchArchiveEntry(ctx, entry, booksByID, shelvedByASIN, shelvedByAuthorTitle, linkedByAbs, linkedByRel, linkedSource)
 		if matched != nil {
 			bCopy := *matched
 			entry.MatchedBook = &bCopy
@@ -203,7 +290,7 @@ func (p *Pipeline) ListArchiveEntries(ctx context.Context) ([]ArchiveEntry, erro
 			return nil, err
 		}
 		absPath := filepath.Clean(arcPath)
-		rel, err := filepath.Rel(absArchiveDir, absPath)
+		rel, err := filepath.Rel(absRootDir, absPath)
 		if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 			continue
 		}
@@ -214,8 +301,9 @@ func (p *Pipeline) ListArchiveEntries(ctx context.Context) ([]ArchiveEntry, erro
 			format = "tar.gz"
 		}
 
-		entryID := ArchiveEntryID(relSlash)
+		entryID := HoldingEntryID(bucket, relSlash)
 		entries = append(entries, ArchiveEntry{
+			Bucket:        bucket,
 			EntryID:       entryID,
 			RelPath:       relSlash,
 			AbsPath:       absPath,
@@ -242,11 +330,17 @@ func (p *Pipeline) ListArchiveEntries(ctx context.Context) ([]ArchiveEntry, erro
 
 // GetArchiveEntry resolves one archive_dir item by opaque EntryID.
 func (p *Pipeline) GetArchiveEntry(ctx context.Context, entryID string) (ArchiveEntry, error) {
+	return p.GetHoldingEntry(ctx, HoldingBucketArchive, entryID)
+}
+
+// GetHoldingEntry resolves one item in bucket by opaque EntryID.
+func (p *Pipeline) GetHoldingEntry(ctx context.Context, bucket HoldingBucket, entryID string) (ArchiveEntry, error) {
+	bucket = NormalizeHoldingBucket(string(bucket))
 	entryID = strings.TrimSpace(entryID)
 	if entryID == "" {
 		return ArchiveEntry{}, store.ErrNotFound
 	}
-	entries, err := p.ListArchiveEntries(ctx)
+	entries, err := p.ListHoldingEntries(ctx, bucket)
 	if err != nil {
 		return ArchiveEntry{}, err
 	}
@@ -255,49 +349,58 @@ func (p *Pipeline) GetArchiveEntry(ctx context.Context, entryID string) (Archive
 			return e, nil
 		}
 	}
-	return ArchiveEntry{}, fmt.Errorf("archive entry %q: %w", entryID, store.ErrNotFound)
+	return ArchiveEntry{}, fmt.Errorf("%s entry %q: %w", bucket, entryID, store.ErrNotFound)
 }
 
 // DeleteArchiveEntry permanently removes only the archived file or multi-track
 // folder inside archive_dir, pruning empty parent subdirectories up to archive_dir
 // without touching library_dir or SQLite book records.
 func (p *Pipeline) DeleteArchiveEntry(ctx context.Context, entryID string) (ArchiveEntry, error) {
-	archiveDir := strings.TrimSpace(p.cfg.Paths.ArchiveDir)
-	if archiveDir == "" {
-		return ArchiveEntry{}, fmt.Errorf("%w: archive_dir is not configured", ErrPathOutsideRoots)
-	}
-	absArchiveDir, err := filepath.Abs(archiveDir)
-	if err != nil {
-		return ArchiveEntry{}, fmt.Errorf("resolving archive_dir: %w", err)
-	}
-	absArchiveDir = filepath.Clean(absArchiveDir)
+	return p.DeleteHoldingEntry(ctx, HoldingBucketArchive, entryID)
+}
 
-	entry, err := p.GetArchiveEntry(ctx, entryID)
+// DeleteHoldingEntry permanently removes one item strictly inside the bucket's
+// directory (archive_dir or duplicates_dir), pruning empty parent subdirectories
+// without touching library_dir or SQLite book records.
+func (p *Pipeline) DeleteHoldingEntry(ctx context.Context, bucket HoldingBucket, entryID string) (ArchiveEntry, error) {
+	bucket = NormalizeHoldingBucket(string(bucket))
+	rootDir, ok := p.HoldingBucketDir(bucket)
+	if !ok || rootDir == "" {
+		return ArchiveEntry{}, fmt.Errorf("%w: %s directory is not configured", ErrPathOutsideRoots, bucket)
+	}
+	absRootDir, err := filepath.Abs(rootDir)
+	if err != nil {
+		return ArchiveEntry{}, fmt.Errorf("resolving %s dir: %w", bucket, err)
+	}
+	absRootDir = filepath.Clean(absRootDir)
+
+	entry, err := p.GetHoldingEntry(ctx, bucket, entryID)
 	if err != nil {
 		return ArchiveEntry{}, err
 	}
 
-	if !isStrictlyWithinDir(entry.AbsPath, absArchiveDir) {
+	if !isStrictlyWithinDir(entry.AbsPath, absRootDir) {
 		return ArchiveEntry{}, fmt.Errorf("%w: %q", ErrPathOutsideRoots, entry.AbsPath)
 	}
-	if err := verifyParentWithinRoot(entry.AbsPath, absArchiveDir); err != nil {
+	if err := verifyParentWithinRoot(entry.AbsPath, absRootDir); err != nil {
 		return ArchiveEntry{}, err
 	}
 
 	if entry.IsFolder {
 		if err := os.RemoveAll(entry.AbsPath); err != nil {
-			return ArchiveEntry{}, fmt.Errorf("deleting archived folder %q: %w", entry.AbsPath, err)
+			return ArchiveEntry{}, fmt.Errorf("deleting %s folder %q: %w", bucket, entry.AbsPath, err)
 		}
 	} else {
 		if err := os.Remove(entry.AbsPath); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return ArchiveEntry{}, fmt.Errorf("deleting archived file %q: %w", entry.AbsPath, err)
+			return ArchiveEntry{}, fmt.Errorf("deleting %s file %q: %w", bucket, entry.AbsPath, err)
 		}
 	}
-	removeEmptyParents(filepath.Dir(entry.AbsPath), absArchiveDir)
+	removeEmptyParents(filepath.Dir(entry.AbsPath), absRootDir)
 	_ = p.store.SetArchiveReviewed(ctx, entry.EntryID, entry.RelPath, false)
 
 	if p.logger != nil {
-		p.logger.Info("deleted archived original",
+		p.logger.Info("deleted holding entry",
+			"bucket", string(bucket),
 			"entry_id", entry.EntryID,
 			"rel_path", entry.RelPath,
 			"size_bytes", entry.TotalBytes,
@@ -308,13 +411,19 @@ func (p *Pipeline) DeleteArchiveEntry(ctx context.Context, entryID string) (Arch
 
 // ToggleArchiveEntryReviewed toggles (or explicitly sets) the reviewed flag on one
 // archive_dir entry in SQLite so it can be included in batch deletion.
-// Uses a lightweight archive_dir scan (no SQLite books scan or ffprobe) for sub-5ms response.
 func (p *Pipeline) ToggleArchiveEntryReviewed(ctx context.Context, entryID string, explicit *bool) (ArchiveEntry, error) {
+	return p.ToggleHoldingEntryReviewed(ctx, HoldingBucketArchive, entryID, explicit)
+}
+
+// ToggleHoldingEntryReviewed toggles (or explicitly sets) the reviewed flag on one
+// entry in archive_dir or duplicates_dir using a lightweight scan for sub-5ms response.
+func (p *Pipeline) ToggleHoldingEntryReviewed(ctx context.Context, bucket HoldingBucket, entryID string, explicit *bool) (ArchiveEntry, error) {
+	bucket = NormalizeHoldingBucket(string(bucket))
 	entryID = strings.TrimSpace(entryID)
 	if entryID == "" {
 		return ArchiveEntry{}, store.ErrNotFound
 	}
-	targets, err := p.scanRawArchiveTargets()
+	targets, err := p.scanRawHoldingTargets(bucket)
 	if err != nil {
 		return ArchiveEntry{}, err
 	}
@@ -326,7 +435,7 @@ func (p *Pipeline) ToggleArchiveEntryReviewed(ctx context.Context, entryID strin
 		}
 	}
 	if found == nil {
-		return ArchiveEntry{}, fmt.Errorf("archive entry %q: %w", entryID, store.ErrNotFound)
+		return ArchiveEntry{}, fmt.Errorf("%s entry %q: %w", bucket, entryID, store.ErrNotFound)
 	}
 	cur, err := p.store.IsArchiveReviewed(ctx, entryID)
 	if err != nil {
@@ -340,6 +449,7 @@ func (p *Pipeline) ToggleArchiveEntryReviewed(ctx context.Context, entryID strin
 		return ArchiveEntry{}, err
 	}
 	return ArchiveEntry{
+		Bucket:     bucket,
 		EntryID:    found.EntryID,
 		RelPath:    found.RelPath,
 		AbsPath:    found.AbsPath,
@@ -349,43 +459,45 @@ func (p *Pipeline) ToggleArchiveEntryReviewed(ctx context.Context, entryID strin
 	}, nil
 }
 
-func (p *Pipeline) scanRawArchiveTargets() ([]rawArchiveTarget, error) {
-	archiveDir := strings.TrimSpace(p.cfg.Paths.ArchiveDir)
-	if archiveDir == "" {
+func (p *Pipeline) scanRawHoldingTargets(bucket HoldingBucket) ([]rawArchiveTarget, error) {
+	bucket = NormalizeHoldingBucket(string(bucket))
+	rootDir, ok := p.HoldingBucketDir(bucket)
+	if !ok || rootDir == "" {
 		return nil, nil
 	}
-	absArchiveDir, err := filepath.Abs(archiveDir)
+	absRootDir, err := filepath.Abs(rootDir)
 	if err != nil {
-		return nil, fmt.Errorf("resolving archive_dir: %w", err)
+		return nil, fmt.Errorf("resolving %s dir: %w", bucket, err)
 	}
-	absArchiveDir = filepath.Clean(absArchiveDir)
+	absRootDir = filepath.Clean(absRootDir)
 
-	info, err := os.Stat(absArchiveDir)
+	info, err := os.Stat(absRootDir)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, nil
 		}
-		return nil, fmt.Errorf("stat archive_dir %q: %w", absArchiveDir, err)
+		return nil, fmt.Errorf("stat %s dir %q: %w", bucket, absRootDir, err)
 	}
 	if !info.IsDir() {
-		return nil, fmt.Errorf("archive_dir %q is not a directory", absArchiveDir)
+		return nil, fmt.Errorf("%s dir %q is not a directory", bucket, absRootDir)
 	}
 
-	scanRes, err := Scan(absArchiveDir)
+	scanRes, err := ScanDir(absRootDir, false)
 	if err != nil {
-		return nil, fmt.Errorf("scanning archive_dir: %w", err)
+		return nil, fmt.Errorf("scanning %s dir: %w", bucket, err)
 	}
 	out := make([]rawArchiveTarget, 0, len(scanRes.Candidates)+len(scanRes.Archives))
 	for _, cand := range scanRes.Candidates {
 		absPath := filepath.Clean(cand.Path)
-		rel, relErr := filepath.Rel(absArchiveDir, absPath)
+		rel, relErr := filepath.Rel(absRootDir, absPath)
 		if relErr != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 			continue
 		}
 		relSlash := filepath.ToSlash(rel)
 		totalBytes, _ := measureArchiveTarget(absPath, cand.IsFolder)
 		out = append(out, rawArchiveTarget{
-			EntryID:    ArchiveEntryID(relSlash),
+			Bucket:     bucket,
+			EntryID:    HoldingEntryID(bucket, relSlash),
 			RelPath:    relSlash,
 			AbsPath:    absPath,
 			IsFolder:   cand.IsFolder,
@@ -394,14 +506,15 @@ func (p *Pipeline) scanRawArchiveTargets() ([]rawArchiveTarget, error) {
 	}
 	for _, arcPath := range scanRes.Archives {
 		absPath := filepath.Clean(arcPath)
-		rel, relErr := filepath.Rel(absArchiveDir, absPath)
+		rel, relErr := filepath.Rel(absRootDir, absPath)
 		if relErr != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 			continue
 		}
 		relSlash := filepath.ToSlash(rel)
 		totalBytes, _ := measureArchiveTarget(absPath, false)
 		out = append(out, rawArchiveTarget{
-			EntryID:    ArchiveEntryID(relSlash),
+			Bucket:     bucket,
+			EntryID:    HoldingEntryID(bucket, relSlash),
 			RelPath:    relSlash,
 			AbsPath:    absPath,
 			IsFolder:   false,
@@ -412,20 +525,27 @@ func (p *Pipeline) scanRawArchiveTargets() ([]rawArchiveTarget, error) {
 }
 
 // DeleteReviewedArchiveEntries permanently deletes every item in archive_dir
-// currently marked reviewed, pruning empty parent subdirectories inside archive_dir
-// and leaving unreviewed archive items and library_dir untouched.
+// currently marked reviewed.
 func (p *Pipeline) DeleteReviewedArchiveEntries(ctx context.Context) (deletedCount int, freedBytes int64, err error) {
-	archiveDir := strings.TrimSpace(p.cfg.Paths.ArchiveDir)
-	if archiveDir == "" {
-		return 0, 0, fmt.Errorf("%w: archive_dir is not configured", ErrPathOutsideRoots)
-	}
-	absArchiveDir, err := filepath.Abs(archiveDir)
-	if err != nil {
-		return 0, 0, fmt.Errorf("resolving archive_dir: %w", err)
-	}
-	absArchiveDir = filepath.Clean(absArchiveDir)
+	return p.DeleteReviewedHoldingEntries(ctx, HoldingBucketArchive)
+}
 
-	entries, err := p.ListArchiveEntries(ctx)
+// DeleteReviewedHoldingEntries permanently deletes every item in bucket
+// (archive_dir or duplicates_dir) currently marked reviewed, pruning empty parent
+// subdirectories and leaving the other holding bucket and library_dir untouched.
+func (p *Pipeline) DeleteReviewedHoldingEntries(ctx context.Context, bucket HoldingBucket) (deletedCount int, freedBytes int64, err error) {
+	bucket = NormalizeHoldingBucket(string(bucket))
+	rootDir, ok := p.HoldingBucketDir(bucket)
+	if !ok || rootDir == "" {
+		return 0, 0, fmt.Errorf("%w: %s directory is not configured", ErrPathOutsideRoots, bucket)
+	}
+	absRootDir, err := filepath.Abs(rootDir)
+	if err != nil {
+		return 0, 0, fmt.Errorf("resolving %s dir: %w", bucket, err)
+	}
+	absRootDir = filepath.Clean(absRootDir)
+
+	entries, err := p.ListHoldingEntries(ctx, bucket)
 	if err != nil {
 		return 0, 0, err
 	}
@@ -435,25 +555,36 @@ func (p *Pipeline) DeleteReviewedArchiveEntries(ctx context.Context) (deletedCou
 		if !entry.Reviewed {
 			continue
 		}
-		if !isStrictlyWithinDir(entry.AbsPath, absArchiveDir) {
+		if !isStrictlyWithinDir(entry.AbsPath, absRootDir) {
 			return deletedCount, freedBytes, fmt.Errorf("%w: %q", ErrPathOutsideRoots, entry.AbsPath)
 		}
-		if err := verifyParentWithinRoot(entry.AbsPath, absArchiveDir); err != nil {
+		if err := verifyParentWithinRoot(entry.AbsPath, absRootDir); err != nil {
 			return deletedCount, freedBytes, err
 		}
 		if entry.IsFolder {
 			if err := os.RemoveAll(entry.AbsPath); err != nil {
-				return deletedCount, freedBytes, fmt.Errorf("deleting archived folder %q: %w", entry.AbsPath, err)
+				return deletedCount, freedBytes, fmt.Errorf("deleting %s folder %q: %w", bucket, entry.AbsPath, err)
 			}
 		} else {
 			if err := os.Remove(entry.AbsPath); err != nil && !errors.Is(err, os.ErrNotExist) {
-				return deletedCount, freedBytes, fmt.Errorf("deleting archived file %q: %w", entry.AbsPath, err)
+				return deletedCount, freedBytes, fmt.Errorf("deleting %s file %q: %w", bucket, entry.AbsPath, err)
 			}
 		}
-		removeEmptyParents(filepath.Dir(entry.AbsPath), absArchiveDir)
+		removeEmptyParents(filepath.Dir(entry.AbsPath), absRootDir)
 		_ = p.store.SetArchiveReviewed(ctx, entry.EntryID, entry.RelPath, false)
 		deletedCount++
 		freedBytes += entry.TotalBytes
+	}
+
+	// Preserve reviewed flags belonging to the other holding bucket before pruning orphaned rows.
+	otherBucket := HoldingBucketDuplicates
+	if bucket == HoldingBucketDuplicates {
+		otherBucket = HoldingBucketArchive
+	}
+	if otherTargets, oErr := p.scanRawHoldingTargets(otherBucket); oErr == nil {
+		for _, t := range otherTargets {
+			presentIDs[t.EntryID] = struct{}{}
+		}
 	}
 
 	// Prune any orphaned archive_reviews rows for files removed outside ForgeGo.
@@ -466,7 +597,8 @@ func (p *Pipeline) DeleteReviewedArchiveEntries(ctx context.Context) (deletedCou
 	}
 
 	if p.logger != nil && deletedCount > 0 {
-		p.logger.Info("deleted reviewed archived originals",
+		p.logger.Info("deleted reviewed holding entries",
+			"bucket", string(bucket),
 			"deleted_count", deletedCount,
 			"freed_bytes", freedBytes,
 		)
@@ -480,18 +612,19 @@ func (p *Pipeline) matchArchiveEntry(
 	booksByID map[string]store.Book,
 	shelvedByASIN map[string]store.Book,
 	shelvedByAuthorTitle map[string]store.Book,
-	convertByAbs map[string]string,
-	convertByRel map[string]string,
+	linkedByAbs map[string]string,
+	linkedByRel map[string]string,
+	linkedSource string,
 ) (*store.Book, string) {
-	// 1. Exact convert operation archive_path match (fast, zero disk reads).
-	if fid, ok := convertByAbs[entry.AbsPath]; ok {
+	// 1. Exact operation / conflict path match (fast, zero disk reads).
+	if fid, ok := linkedByAbs[entry.AbsPath]; ok {
 		if b, found := booksByID[fid]; found {
-			return &b, "convert_op"
+			return &b, linkedSource
 		}
 	}
-	if fid, ok := convertByRel[entry.RelPath]; ok {
+	if fid, ok := linkedByRel[entry.RelPath]; ok {
 		if b, found := booksByID[fid]; found {
-			return &b, "convert_op"
+			return &b, linkedSource
 		}
 	}
 
@@ -500,7 +633,7 @@ func (p *Pipeline) matchArchiveEntry(
 	}
 
 	// Check cached fallback match result (keyed by EntryID + mtime + size) so we
-	// never re-run ffprobe / PartialFileHash / ReadTags on unchanged archived files.
+	// never re-run ffprobe / PartialFileHash / ReadTags on unchanged files.
 	modNano := entry.ModTime.UnixNano()
 	p.archMu.Lock()
 	if p.archMatchCache != nil {
