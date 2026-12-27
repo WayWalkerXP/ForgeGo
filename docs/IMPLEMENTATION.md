@@ -169,6 +169,23 @@ sudo systemctl enable --now forge
 sudo journalctl -u forge -f
 ```
 
+#### Shared `incoming_dir` Permissions (`setgid` + Default POSIX ACLs)
+When `forge` runs under a dedicated service account (e.g., `forge`) while you transfer multi-file audiobook folders into `incoming_dir` as your own user over SFTP, WinSCP, or `scp`, the service account must have **write permission on every uploaded subfolder itself** — not just on `incoming_dir`. On Linux, both `rename(2)` across directories (updating `..`) and unlinking tracks during cross-filesystem archival into `archive_dir` fail with `permission denied` if an uploaded subfolder lands as `0755` (`rwxr-xr-x`) owned by another user.
+
+Setting `setgid` (`2775`) alone only inherits the shared group; an SSH/SFTP session with a `0022` umask still strips group write (`2755`). Pair `setgid` with **default POSIX ACLs** so both existing and future files/subfolders automatically grant full access to the `forge` service account and shared group (replace `forge` and `developers` with your service user and group):
+
+```bash
+sudo chgrp -R developers /path/to/incoming
+sudo chmod -R ug+rwX /path/to/incoming
+sudo find /path/to/incoming -type d -exec chmod 2775 {} +
+
+# Grant the forge service user & shared group rwx on existing and newly created entries
+sudo setfacl -R -m u:forge:rwx -m g:developers:rwx /path/to/incoming
+sudo setfacl -R -d -m u:forge:rwx -m g:developers:rwx /path/to/incoming
+```
+
+- **Pre-flight Writability Guard:** Before invoking `ffmpeg` conversion or archive extraction, `forge` probes write/move permissions on the incoming source (including every nested folder), `output_dir`, `archive_dir`, and the target ancestor under `library_dir` (`internal/pipeline/preflight.go`). If permissions are missing, the book fails fast in `<1ms` with an actionable error instead of wasting an encode or leaving untagged `.m4b` files stranded in `output_dir` or partial copies in `archive_dir`. If archiving still fails mid-run (for example, disk full), `forge` removes the untagged output file so SQLite and disk remain cleanly in sync.
+
 ### Option C: macOS / Windows Workstation
 1. Install `ffmpeg` (Homebrew `brew install ffmpeg` on macOS, or `winget install Gyan.FFmpeg` / Scoop on Windows).
 2. Run `forge serve --config <path>` locally, or point `forge tui --server http://<server-ip>:8484` and `forge cli --server http://<server-ip>:8484` at a remote Linux/Docker `forge` server.

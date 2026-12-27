@@ -29,7 +29,19 @@
 
 ## 2. How the Deterministic Pipeline Works
 
-Drop new audiobooks (single `.m4b`/`.m4a`/`.mp3`/`.flac`/`.ogg`/`.opus` files, multi-track folders, or `.zip`/`.tar`/`.tar.gz`/`.tgz` archives) into `paths.incoming_dir`.
+Drop new audiobooks (single `.m4b`/`.m4a`/`.mp3`/`.flac`/`.ogg`/`.opus`/`.aac` files, multi-track folders, or `.zip`/`.tar`/`.tar.gz`/`.tgz` archives) into `paths.incoming_dir`, or upload single-file books directly from the **Incoming** Web UI **Upload** button.
+
+### Uploading & Transferring Books into `incoming_dir`
+- **Single-File Books (Web UI Upload):** Click **Upload** in the Incoming toolbar to drag-and-drop one or more single-file audiobooks (`.m4b`, `.m4a`, `.mp3`, `.flac`, `.ogg`, `.opus`, `.aac`). Files stream sequentially via `POST /api/incoming/upload` directly to disk as the `forge` service user, auto-suffix filename collisions (`Book (1).m4b`), and index automatically on completion.
+- **Multi-File Folder Books via WinSCP (Recommended Settings):**
+  1. Use the **`SFTP`** file protocol (rather than legacy `SCP`) in your WinSCP site/session settings so preserving timestamps does not force legacy `scp -p` permission overwrites.
+  2. Open **Options → Preferences → Transfer → Default → Edit…** (or **Transfer Settings** in the upload dialog):
+     - **With `setgid` + default POSIX ACLs configured on `incoming_dir` (recommended — see [IMPLEMENTATION.md](IMPLEMENTATION.md)):** **Uncheck `Set permissions`**. Leaving it off lets Linux apply the directory's default ACL (`u:forge:rwx, g:developers:rwx`) automatically without WinSCP sending a `chmod` that masks out group write (`r-x`).
+     - **Without POSIX ACLs (explicit WinSCP permissions):** **Check `Set permissions`**, enter octal **`0664`** (`rw-rw-r--`), and **check `Add X to directories`** so uploaded files land as `0664` and folders land as `0775` (`rwxrwxr-x`, group-writable when `incoming_dir` uses `setgid` `2775`).
+- **Multi-File Folder Books via CLI (`scp` / `rsync`):**
+  - Avoid `scp -p`, which preserves local `0755` modes and overrides Linux default ACL masks.
+  - Use plain `scp -r` (without `-p`), or `rsync -rt --chmod=Dug=rwx,Fug=rw <local-folder> user@host:/path/to/incoming/`.
+- **Pre-Flight Permission Guard:** When you click **Run Ready**, `forge` verifies write/move permissions on the incoming folder and destination directories *before* starting `ffmpeg`. If a transferred folder lacks write permission for the `forge` service account, the job fails immediately without encoding or modifying your staged metadata/chapter edits — fix ownership/permissions (`chown`/`chmod`) and click **Run Ready** again.
 
 When a pipeline run executes (`forge run`, Web UI **Run Pipeline**, or TUI `R`), `forge` performs these steps deterministically:
 
@@ -80,6 +92,8 @@ The Web UI is served at `http://<host>:<port>/` with a **Gruvbox Dark** default 
 1. **Library (`/`):**
    - Information-dense `26px` monospace table (`FORGE_ID` prefix, status badge, author, title, series, format, duration, ASIN, and per-book **▶** sampling player, **Edit**, **Audible**, and **AI** actions).
    - **Audiobook Sampling Player (`▶`):** Streams audio over HTTP Range requests (`GET /api/audio/{id}`) with `-15s` / `+15s` skip and `1x` / `1.5x` / `2x` speed controls. Opens in a floating Document Picture-in-Picture window when supported, or falls back to a persistent bottom-right mini-player that stays active across table updates and metadata edits.
+   - **Single-File Upload Modal (`Upload` on Incoming):** Drag-and-drop or browse for one or more single-file audiobooks (`.m4b`, `.m4a`, `.mp3`, `.flac`, `.ogg`, `.opus`, `.aac`). Files stream sequentially with per-file progress bars, reject folder drops and unsupported extensions inline, auto-suffix filename collisions instead of overwriting, and refresh the Incoming table automatically.
+   - **Folder Book Track & Chapter Editor (Incoming):** Multi-file incoming folder books display a clickable Title with a subtle **`N tracks`** badge (highlighted when overrides are staged). Clicking opens a dense modal (`Filename` | `Track #` | `Chapter Title` | `Duration` | `Play`) with per-track **`▶`** preview into the mini-player and one-click helpers (**Auto-number 1..N**, **Fill titles from filenames**, **Number as Chapter 1..N**, **Reset to detected**). Overrides are staged non-destructively in SQLite, reconciled against disk before conversion, and applied when FFmpeg builds the final `.m4b` chapters.
    - **Duplicate Comparison, Quality Upgrades & Folder Disambiguation:** Clicking an orange **Duplicate** pill on Incoming opens a side-by-side comparison modal showing codec, bitrate/channels, chapter count, duration delta, file size, target shelf folder, and **`▶ Sample`** buttons for both the Library and Incoming copies:
      - **Replace Library Copy (Upgrade):** Moves the retired Library `.m4b` safely to `archive_dir` (manageable in the Archive tab) and queues the Incoming copy for clean shelving at the canonical path. Includes checkboxes to **Copy curated metadata & cover from Library copy** and **Keep source bitrate & channels** (`preserve_bitrate`, skipping the default `64k` downcode).
      - **Keep Both (Separate Folder):** Appends a folder disambiguator suffix (e.g. `(Ray Porter)`, `(GraphicAudio)`, `[ASIN]`) to the leaf ABS book directory (with one-click chips or inline **Edit Metadata…**) and validates that the resulting folder is unoccupied so each book keeps strictly one `.m4b` and `.forge_id` per folder.
@@ -214,8 +228,12 @@ All JSON endpoints live under `http://<host>:<port>/api`:
 | Method & Path | Purpose |
 | --- | --- |
 | `GET /api/health` | Service health, SQLite journal mode, schema version, secret backend |
-| `GET /api/books` | List books (`?q=`, `?disposition=`, `?limit=`, `?offset=`) |
+| `GET /api/books` | List books (`?q=`, `?field=`, `?disposition=`, `?limit=`, `?offset=`) |
 | `GET /api/books/{id}` | Single book with artifacts, operations, and proposals |
+| `GET /api/audio/{id}` | Stream book audio with HTTP Range support (optional `?track=<rel_path>` for folder books) |
+| `POST /api/incoming/upload` | Stream single-file audiobook upload(s) atomically into `incoming_dir` and trigger `incoming_sync` |
+| `GET /api/incoming/{id}/tracks` | Reconcile and list tracks and staged chapter overrides for an incoming folder book |
+| `POST /api/incoming/{id}/tracks` | Save or reset staged track order and chapter title overrides for an incoming folder book |
 | `POST /api/books/{id}/clean` | Enqueue an AI cleanup job (`?allow_us_fallback=true` optional) |
 | `GET /api/proposals` | List AI proposals (`?status=`, `?forge_id=`, `?limit=`, `?offset=`) |
 | `GET /api/proposals/{id}` | Single AI proposal |

@@ -124,6 +124,12 @@ func (p *Pipeline) Run(ctx context.Context, opts RunOptions) (RunSummary, error)
 		if err := ctx.Err(); err != nil {
 			return summary, err
 		}
+		if p.cfg.Paths.ArchiveDir != "" {
+			if err := verifySourceMovable(arcPath); err != nil {
+				summary.Errors = append(summary.Errors, fmt.Sprintf("preflight %s: %v", filepath.Base(arcPath), err))
+				continue
+			}
+		}
 		extracted, err := ExtractArchive(ctx, arcPath, p.cfg.Paths.IncomingDir)
 		if err != nil {
 			summary.Errors = append(summary.Errors, fmt.Sprintf("extract %s: %v", filepath.Base(arcPath), err))
@@ -543,18 +549,8 @@ func (p *Pipeline) processCandidate(ctx context.Context, cand Candidate, opts Ru
 		}
 	}
 
-	if _, err := p.store.CreateArtifact(ctx, store.BookArtifact{
-		ForgeID:       forgeID,
-		ArtifactType:  store.ArtifactSourceFile,
-		Path:          cand.Path,
-		SizeBytes:     fileSize,
-		SHA256Partial: partialHash,
-	}); err != nil {
-		res.Err = fmt.Errorf("recording source artifact: %w", err)
-		return res
-	}
-
-	// Decide whether conversion/downcoding to M4B is required.
+	// Decide whether conversion/downcoding to M4B is required before preflight
+	// checks so we know which output/archive directories must be writable.
 	isSingleM4B := len(cand.Files) == 1 && strings.EqualFold(filepath.Ext(cand.Files[0]), ".m4b")
 	mode := opts.EncodeMode
 	if mode == "" {
@@ -574,6 +570,29 @@ func (p *Pipeline) processCandidate(ctx context.Context, cand Candidate, opts Ru
 			needsConvert = true
 		}
 	}
+
+	// Pre-flight filesystem permission check before spending CPU on ffmpeg or
+	// mutating disk so non-writable incoming folders fail fast with zero orphans.
+	var shelfSuffix string
+	if hasExistingBook {
+		shelfSuffix = existingBook.ShelfSuffix
+	}
+	if err := p.preflightCandidatePermissions(cand, meta, shelfSuffix, needsConvert, opts.DisableShelve); err != nil {
+		res.Err = err
+		return res
+	}
+
+	if _, err := p.store.CreateArtifact(ctx, store.BookArtifact{
+		ForgeID:       forgeID,
+		ArtifactType:  store.ArtifactSourceFile,
+		Path:          cand.Path,
+		SizeBytes:     fileSize,
+		SHA256Partial: partialHash,
+	}); err != nil {
+		res.Err = fmt.Errorf("recording source artifact: %w", err)
+		return res
+	}
+
 	workingPath := cand.Files[0]
 
 	if needsConvert {
@@ -644,6 +663,10 @@ func (p *Pipeline) processCandidate(ctx context.Context, cand Candidate, opts Ru
 		if p.cfg.Paths.ArchiveDir != "" {
 			archivedAt, err = ArchiveOriginal(cand.Path, p.cfg.Paths.IncomingDir, p.cfg.Paths.ArchiveDir)
 			if err != nil {
+				// Clean up the untagged output M4B so it is never stranded in output_dir
+				// while SQLite still points at the original incoming source.
+				_ = os.Remove(workingPath)
+				res.Converted = false
 				res.Err = err
 				return res
 			}
