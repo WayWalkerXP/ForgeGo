@@ -4,10 +4,10 @@
     <div class="modal-header">
       <div>
         <h2 class="modal-title">
-          Archive vs. Shelved Metadata — {{if .Shelved.Title}}{{.Shelved.Title}}{{else}}{{.RelPath}}{{end}}
+          {{.ModalTitle}} — {{if .Shelved.Title}}{{.Shelved.Title}}{{else}}{{.RelPath}}{{end}}
         </h2>
         <div class="muted" style="font-size: 11px;">
-          Archived: <code>{{.RelPath}}</code>
+          {{.SourceLabel}}: <code>{{.RelPath}}</code>
           {{if .Shelved.ShortID}} · Library FORGE_ID <span title="{{.Shelved.ForgeID}}">{{.Shelved.ShortID}}</span>{{end}}
         </div>
       </div>
@@ -18,6 +18,12 @@
                   title="Play shelved M4B"
                   onclick="openPlayer('{{.ForgeID}}')">▶ Play Shelved</button>
         {{end}}
+        {{if .CanPlayHolding}}
+          <button type="button"
+                  class="btn btn-xs btn-play"
+                  title="Sample {{.SourceLabel}} audio file"
+                  onclick="openHoldingPlayer('{{.EntryID}}', '{{.Bucket}}')">▶ Sample {{.SourceLabel}}</button>
+        {{end}}
         <button type="button" class="btn btn-xs" onclick="forgeCloseModal()" title="Close (Esc)">✕</button>
       </div>
     </div>
@@ -27,7 +33,7 @@
     <div id="modal-body" class="modal-body">
       {{if .WarnUnverified}}
         <div class="notice notice-warn" style="margin-bottom: 10px;">
-          <strong>Caution:</strong> A valid shelved M4B copy was not confirmed on disk for this archived item. Double-check your Library before deleting the archived original.
+          <strong>Caution:</strong> A valid shelved M4B copy was not confirmed on disk for this item. Double-check your Library before deleting this copy.
         </div>
       {{end}}
 
@@ -75,7 +81,7 @@
               <div class="cover-box cover-box-sm">
                 {{if .Archived.CoverURL}}
                   <img src="{{.Archived.CoverURL}}"
-                       alt="Archived cover"
+                       alt="{{.SourceLabel}} cover"
                        class="cover-img"
                        onload="if (this.naturalWidth > 0) this.closest('.cover-stack').querySelector('.cover-res').textContent = this.naturalWidth + '×' + this.naturalHeight;"
                        onerror="this.style.display='none'; this.nextElementSibling.style.display='flex'; this.closest('.cover-stack').querySelector('.cover-res').textContent = '';">
@@ -101,7 +107,7 @@
           <tr>
             <th style="width: 120px;">Field</th>
             <th style="width: 44%;">Shelved Library Copy</th>
-            <th>Archived Original</th>
+            <th>{{.RightColHeader}}</th>
           </tr>
         </thead>
         <tbody>
@@ -135,17 +141,22 @@
                     class="btn btn-play"
                     onclick="openPlayer('{{.ForgeID}}')">▶ Play Shelved</button>
           {{end}}
+          {{if .CanPlayHolding}}
+            <button type="button"
+                    class="btn btn-play"
+                    onclick="openHoldingPlayer('{{.EntryID}}', '{{.Bucket}}')">▶ Sample {{.SourceLabel}}</button>
+          {{end}}
           <button type="button"
                   class="btn {{if .Reviewed}}btn-ok{{end}}"
-                  hx-post="/ui/archive/{{.EntryID}}/reviewed?from=modal"
+                  hx-post="/ui/archive/{{.EntryID}}/reviewed?lens={{.Bucket}}&amp;from=modal"
                   hx-target="this"
                   hx-swap="outerHTML">{{if .Reviewed}}✓ Reviewed (Unmark){{else}}○ Mark Reviewed{{end}}</button>
           <button type="button"
                   class="btn btn-danger"
-                  hx-post="/ui/archive/{{.EntryID}}/delete"
+                  hx-post="/ui/archive/{{.EntryID}}/delete?lens={{.Bucket}}"
                   hx-target="#modal-root"
                   hx-swap="innerHTML"
-                  hx-confirm="{{.DeleteConfirm}}">Delete Copy in archive_dir</button>
+                  hx-confirm="{{.DeleteConfirm}}">{{.DeleteBtnLabel}}</button>
         </div>
       </div>
     </div>

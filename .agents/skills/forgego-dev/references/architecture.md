@@ -59,7 +59,7 @@ Current schema version: **v10**.
 ## HTTP, API & HTMX Surface (`internal/api/server.go`)
 
 - **Web UI pages**:
-  - `GET /` (Incoming), `GET /library`, `GET /review`, `GET /jobs`, `GET /archive`, `GET /settings`, `GET /favicon.ico`
+  - `GET /` (Incoming), `GET /library`, `GET /review`, `GET /jobs`, `GET /holding` (alias `GET /archive`), `GET /settings`, `GET /favicon.ico`
 - **REST API**:
   - `GET /api/health`, `GET /api/events` (SSE)
   - `GET /api/books`, `GET /api/books/{id}`, `GET /api/books/{id}/cover`, `GET /api/audio/{id}` (optional `?track=<rel_path>`)
@@ -72,20 +72,21 @@ Current schema version: **v10**.
   - `POST /api/pipeline/{scan,run}`, `POST /api/library/sync`
   - `GET /api/library/health`, `GET /api/library/entities`, `POST /api/library/normalize/preview`, `POST /api/library/normalize`
   - `GET /api/operations`, `POST /api/operations/{id}/revert`
-  - `GET /api/archive`, `GET /api/archive/{id}/cover`, `POST /api/archive/{id}/reviewed`, `POST /api/archive/delete-reviewed`, `DELETE /api/archive/{id}`
+  - `GET /api/archive`, `GET /api/archive/{id}/cover`, `GET /api/archive/{id}/audio`, `POST /api/archive/{id}/reviewed`, `POST /api/archive/delete-reviewed`, `DELETE /api/archive/{id}` (all accept optional `?lens=archive|duplicates`)
   - `GET/PUT /api/settings`, `POST /api/settings/models`, `GET/POST /api/prompts`
 - **HTMX fragments**:
   - `/ui/nav/counts`, `/ui/incoming/table`, `/ui/incoming/{id}/tracks`, `/ui/library/lens`, `/ui/library/health/{table,entities,normalize/preview,normalize}`, `/ui/books/table`, `/ui/player/{id}` (optional `?track=<rel_path>`)
   - `/ui/books/{id}/{modal,metadata,ready,audible/search,audible/compare,duplicate,duplicate/resolve,clean,delete,delete-confirm,delete-file}`
   - `/ui/proposals/{list,acknowledge-resolved,{id},{id}/approve,{id}/reject,{id}/revert,{id}/acknowledge}`
   - `/ui/jobs/{table,{id}/cancel}`, `/ui/operations/{table,{id}/revert}`
-  - `/ui/archive/{table,delete-reviewed,{id}/compare,{id}/reviewed,{id}/delete}`
+  - `/ui/holding/lens` (alias `/ui/archive/lens`), `/ui/archive/{table,delete-reviewed,{id}/player,{id}/compare,{id}/reviewed,{id}/delete}` (all accept `?lens=archive|duplicates`)
   - `/ui/settings/{save,clear-key,models,prompt}`
   - `/ui/actions/{scan,run,library-sync}`
 
 ## Web UI Layout & Table Columns
 
-- **Top Navigation (`web/templates/layout.html`):** 4 primary workflow tabs (`Incoming`, `Library`, `Review`, `Archive`) on the left, with right-aligned utility chrome (`Jobs` live SSE status pill linking to `/jobs` showing calm `Idle` vs pulsing `N active`, compact `Settings` gear icon linking to `/settings`, `Theme`, and SSE indicator). All counters and the Jobs status pill share the single `<body hx-ext="sse" sse-connect="/api/events">` stream via `/ui/nav/counts` OOB swaps.
+- **Top Navigation (`web/templates/layout.html`):** 4 primary workflow tabs (`Incoming`, `Library`, `Review`, `Holding`) on the left, with right-aligned utility chrome (`Jobs` live SSE status pill linking to `/jobs` showing calm `Idle` vs pulsing `N active`, compact `Settings` gear icon linking to `/settings`, `Theme`, and SSE indicator). All counters and the Jobs status pill share the single `<body hx-ext="sse" sse-connect="/api/events">` stream via `/ui/nav/counts` OOB swaps.
+- **Holding Lens Shell (`web/templates/archive.html`):** Single-row segmented lens switcher inside `#holding-lens-root` (`?lens=archive` **Archive** for `archive_dir` | `?lens=duplicates` **Duplicates** for `duplicates_dir`, HTMX swap via `/ui/holding/lens`) with independent per-lens `Reviewed` toggles, side-by-side compare modals, and direct audio sampling. `#mini-player` lives outside `<main class="workspace">`.
 - **Library Lens Shell (`web/templates/library.html`):** Single-row segmented lens switcher inside `#library-lens-root` (`?lens=all` **All Books** | `?lens=health` **Health**, HTMX swap via `/ui/library/lens`). The Health lens provides read-only audit filter chips (`Missing Cover`, `Non-M4B / Multi-file`, `Unchaptered M4B`, `Missing Narrator`, `Missing Series`, `Sparse Metadata`, DB-only `Path Drift`) with per-row reason pills plus the **Normalize Entities** (`Authors | Series | Narrators`) batch rename/merge workspace backed by `library_batch_normalize` background jobs. `#mini-player` lives outside `<main class="workspace">` so playback survives lens and table updates.
 - Incoming & Library tables include the narrow `Br/Ch` column (`128/2`) between
   `Fmt` and `Duration` (taking width from `Series`).

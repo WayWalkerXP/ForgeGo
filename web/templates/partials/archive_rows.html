@@ -3,18 +3,24 @@
         class="btn-ready {{if .Reviewed}}is-on{{end}}"
         type="button"
         title="{{if .Reviewed}}Reviewed (included in Delete Reviewed — click to unmark){{else}}Mark as reviewed for deletion{{end}}"
-        hx-post="/ui/archive/{{.EntryID}}/reviewed"
+        hx-post="/ui/archive/{{.EntryID}}/reviewed?lens={{.Bucket}}"
         hx-target="this"
         hx-swap="outerHTML">{{if .Reviewed}}✓{{else}}○{{end}}</button>
 {{end}}
 
 {{define "archive_rows"}}
-{{if not .}}
+{{if not .Rows}}
 <tr>
-  <td colspan="9" class="empty-state">No archived originals sitting in <code>archive_dir</code>. Converted sources will appear here after pipeline runs.</td>
+  <td colspan="9" class="empty-state">
+    {{if eq .Bucket "duplicates"}}
+      No set-aside duplicates sitting in <code>duplicates_dir</code>. Incoming duplicates moved aside will appear here.
+    {{else}}
+      No archived originals sitting in <code>archive_dir</code>. Converted sources will appear here after pipeline runs.
+    {{end}}
+  </td>
 </tr>
 {{else}}
-{{range .}}
+{{range .Rows}}
 <tr data-row="arch-{{.EntryID}}">
   <td class="col-arch-reviewed">
     {{template "archive_review_toggle" .}}
@@ -50,20 +56,23 @@
             {{if .CanPlay}}
               title="Play shelved M4B"
               onclick="openPlayer('{{.ForgeID}}')"
+            {{else if .CanPlayHolding}}
+              title="Sample audio file in {{if eq .Bucket "duplicates"}}duplicates_dir{{else}}archive_dir{{end}}"
+              onclick="openHoldingPlayer('{{.EntryID}}', '{{.Bucket}}')"
             {{else}}
               disabled
-              title="Shelved file unavailable"
+              title="Audio unavailable"
             {{end}}>▶</button>
     <button class="btn btn-xs"
             type="button"
-            title="Compare archived vs. shelved metadata side-by-side"
-            hx-get="/ui/archive/{{.EntryID}}/compare"
+            title="Compare {{if eq .Bucket "duplicates"}}duplicate{{else}}archived{{end}} vs. shelved metadata side-by-side"
+            hx-get="/ui/archive/{{.EntryID}}/compare?lens={{.Bucket}}"
             hx-target="#modal-root"
             hx-swap="innerHTML">Compare</button>
     <button class="btn btn-xs btn-danger"
             type="button"
-            title="Permanently delete copy in archive_dir"
-            hx-post="/ui/archive/{{.EntryID}}/delete"
+            title="Permanently delete copy in {{if eq .Bucket "duplicates"}}duplicates_dir{{else}}archive_dir{{end}}"
+            hx-post="/ui/archive/{{.EntryID}}/delete?lens={{.Bucket}}"
             hx-target="#modal-root"
             hx-swap="innerHTML"
             hx-confirm="{{.DeleteConfirm}}">Delete</button>

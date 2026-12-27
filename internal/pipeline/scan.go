@@ -69,8 +69,16 @@ func IsInProgress(path string) bool {
 	return inProgressStemRe.MatchString(stem)
 }
 
-// Scan walks root to discover audio candidates and archive files without mutating disk.
+// Scan walks root to discover audio candidates and archive files without mutating disk,
+// skipping hidden directories and the default "duplicates" subdirectory.
 func Scan(root string) (ScanResult, error) {
+	return ScanDir(root, true)
+}
+
+// ScanDir walks root to discover audio candidates and archive files without mutating disk.
+// When skipDuplicatesSubdir is true, child directories named "duplicates" are skipped
+// (used for incoming_dir scans); holding scans of archive_dir / duplicates_dir pass false.
+func ScanDir(root string, skipDuplicatesSubdir bool) (ScanResult, error) {
 	absRoot, err := filepath.Abs(root)
 	if err != nil {
 		return ScanResult{}, err
@@ -97,8 +105,8 @@ func Scan(root string) (ScanResult, error) {
 
 		name := d.Name()
 		if d.IsDir() {
-			// Ignore hidden dirs and default duplicates folder.
-			if strings.HasPrefix(name, ".") || strings.EqualFold(name, "duplicates") {
+			// Ignore hidden dirs (and default duplicates subdir when scanning incoming).
+			if strings.HasPrefix(name, ".") || (skipDuplicatesSubdir && strings.EqualFold(name, "duplicates")) {
 				return filepath.SkipDir
 			}
 			return nil
