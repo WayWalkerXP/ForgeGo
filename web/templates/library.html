@@ -15,7 +15,9 @@
 {{end}}
 
 {{define "library_lens_content"}}
-{{if eq .LibraryLens "health"}}
+{{if eq .LibraryLens "series"}}
+  {{template "library_series_view" .}}
+{{else if eq .LibraryLens "health"}}
   {{template "library_health_view" .}}
 {{else if eq .LibraryLens "duplicates"}}
   {{template "library_duplicates_view" .}}

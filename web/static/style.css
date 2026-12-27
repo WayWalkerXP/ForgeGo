@@ -1938,3 +1938,215 @@ table.dense thead th.sortable.is-sorted {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+/* Stage 5: Library Series Lens (Offline Grouping & Internal Gaps) */
+.series-list-wrap {
+  flex: 1;
+  overflow-y: auto;
+  padding: 8px 12px 18px;
+  min-height: 0;
+}
+
+.series-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.series-card {
+  background: var(--bg-hard);
+  border: 1px solid var(--bg2);
+  border-radius: 2px;
+  overflow: hidden;
+}
+
+.series-card.is-open {
+  border-color: var(--bg3);
+}
+
+.series-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  cursor: pointer;
+  user-select: none;
+  background: var(--bg0);
+}
+
+.series-row:hover {
+  background: var(--bg1);
+}
+
+.series-card.is-open > .series-row {
+  background: var(--bg1);
+  border-bottom: 1px solid var(--border);
+}
+
+.series-caret {
+  width: 12px;
+  color: var(--fg4);
+  font-size: 11px;
+  text-align: center;
+  flex-shrink: 0;
+}
+
+.series-card.is-open .series-caret {
+  color: var(--yellow);
+}
+
+.series-row-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.series-row-title-line {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.series-name {
+  color: var(--fg0);
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.series-author {
+  color: var(--fg3);
+  font-size: 11px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.series-row-sub {
+  color: var(--fg4);
+  font-size: 10px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.series-row-meta {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-shrink: 0;
+}
+
+.series-owned-pill {
+  font-size: 11px;
+  color: var(--aqua);
+  white-space: nowrap;
+}
+
+.series-expand-body {
+  background: var(--bg-hard);
+}
+
+.series-books-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.series-book-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 10px 5px 28px;
+  border-bottom: 1px solid var(--border);
+  min-height: 36px;
+}
+
+.series-book-row:last-child {
+  border-bottom: none;
+}
+
+.series-book-row:hover {
+  background: rgba(255, 255, 255, 0.02);
+}
+
+.series-book-row.is-missing-slot {
+  background: rgba(215, 153, 33, 0.08);
+  border-left: 2px dashed var(--yellow-dim);
+  padding-left: 26px;
+  min-height: 28px;
+}
+
+.series-missing-text {
+  font-size: 11px;
+  color: var(--yellow);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.series-seq-badge {
+  min-width: 54px;
+  text-align: center;
+  flex-shrink: 0;
+}
+
+.series-cover-thumb {
+  width: 30px;
+  height: 30px;
+  flex-shrink: 0;
+}
+
+.series-cover-fallback {
+  font-size: 10px;
+}
+
+.series-book-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.series-book-title-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.series-book-title {
+  color: var(--fg0);
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.series-book-meta {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+  font-size: 10px;
+  color: var(--fg3);
+}
+
+.series-book-actions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.series-hidden-note {
+  padding: 6px 10px 6px 28px;
+  font-size: 11px;
+  color: var(--fg4);
+}

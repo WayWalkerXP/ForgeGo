@@ -1,0 +1,79 @@
+{{define "library_series_books"}}
+<div class="series-books-list" data-series-detail="{{.SeriesKey}}">
+  {{if not .Items}}
+    <div class="series-hidden-note">
+      {{if gt .HiddenNovellaCount 0}}
+        All {{.HiddenNovellaCount}} {{if eq .HiddenNovellaCount 1}}entry is a{{else}}entries are{{end}} .5 novella or 0 prequel — enable <strong>Show .5 / 0 novellas &amp; prequels</strong> above to display.
+      {{else}}
+        No shelved books in this series.
+      {{end}}
+    </div>
+  {{else}}
+    {{range .Items}}
+      {{if .IsMissing}}
+        <div class="series-book-row is-missing-slot" data-missing-slot="{{.MissingNumber}}">
+          <span class="badge badge-warn series-seq-badge">{{.SeqDisplay}}</span>
+          <div class="series-missing-text">
+            <strong>{{.MissingLabel}}</strong>
+            <span class="muted">· Not currently in library</span>
+          </div>
+        </div>
+      {{else}}
+        <div class="series-book-row" data-book-id="{{.ForgeID}}">
+          <span class="badge {{.SeqClass}} series-seq-badge" title="{{.SeqTooltip}}">{{.SeqDisplay}}</span>
+          <div class="cover-box series-cover-thumb">
+            {{if .HasCover}}
+              <img src="/api/books/{{.ForgeID}}/cover"
+                   alt="Cover"
+                   class="cover-img"
+                   loading="lazy"
+                   onerror="this.style.display='none'; this.nextElementSibling.style.display='flex';">
+              <div class="cover-placeholder series-cover-fallback" style="display:none;">—</div>
+            {{else}}
+              <div class="cover-placeholder series-cover-fallback">—</div>
+            {{end}}
+          </div>
+          <div class="series-book-info">
+            <div class="series-book-title-line">
+              <strong class="series-book-title" title="{{.Title}}">{{.Title}}</strong>
+              {{if .IsDramatized}}
+                <span class="badge badge-pending">Dramatized / Full Cast</span>
+              {{end}}
+              {{if .FromTitleFallback}}
+                <span class="badge badge-subtle" title="Sequence inferred from title because series_index is empty">inferred</span>
+              {{end}}
+            </div>
+            <div class="series-book-meta">
+              {{if .ShowAuthor}}<span>{{.Author}}</span><span>·</span>{{end}}
+              <span>{{if .Narrator}}{{.Narrator}}{{else}}<em class="muted">no narrator</em>{{end}}</span>
+              <span>·</span>
+              <span>{{.FormatCodec}}</span>
+              <span>·</span>
+              <span>{{.AudioDisplay}}</span>
+              <span>·</span>
+              <span>{{.DurationDisplay}}</span>
+            </div>
+          </div>
+          <div class="series-book-actions">
+            <button type="button"
+                    class="btn btn-xs btn-play"
+                    title="Sample audio in mini-player"
+                    onclick="openPlayer('{{.ForgeID}}')">▶</button>
+            <button type="button"
+                    class="btn btn-xs"
+                    title="Edit metadata or fix series/sequence tag"
+                    hx-get="/ui/books/{{.ForgeID}}/modal?tab=library&amp;mode=edit"
+                    hx-target="#modal-root"
+                    hx-swap="innerHTML">Edit</button>
+          </div>
+        </div>
+      {{end}}
+    {{end}}
+    {{if gt .HiddenNovellaCount 0}}
+      <div class="series-hidden-note">
+        {{.HiddenNovellaCount}} {{if eq .HiddenNovellaCount 1}}novella/prequel hidden{{else}}novellas/prequels hidden{{end}} — enable <strong>Show .5 / 0 novellas &amp; prequels</strong> above to view.
+      </div>
+    {{end}}
+  {{end}}
+</div>
+{{end}}

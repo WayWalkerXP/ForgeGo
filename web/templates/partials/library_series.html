@@ -1,0 +1,113 @@
+{{define "series_filter_chips_inner"}}
+{{$sort := .SortBy}}
+{{$q := .Search}}
+{{$nov := .IncludeNovellas}}
+{{range .Chips}}
+  <a class="health-chip {{if .Active}}active{{end}} {{if gt .Count 0}}has-count{{end}}"
+     href="/library?lens=series&amp;status={{.Key}}{{if ne $sort "name"}}&amp;sort={{$sort}}{{end}}{{if $nov}}&amp;novellas=1{{end}}{{if $q}}&amp;q={{urlquery $q}}{{end}}"
+     hx-get="/ui/library/lens?lens=series&amp;status={{.Key}}{{if ne $sort "name"}}&amp;sort={{$sort}}{{end}}{{if $nov}}&amp;novellas=1{{end}}{{if $q}}&amp;q={{urlquery $q}}{{end}}"
+     hx-target="#library-lens-root"
+     hx-swap="innerHTML"
+     hx-push-url="/library?lens=series&amp;status={{.Key}}{{if ne $sort "name"}}&amp;sort={{$sort}}{{end}}{{if $nov}}&amp;novellas=1{{end}}{{if $q}}&amp;q={{urlquery $q}}{{end}}"
+     title="{{.Tooltip}}">
+    <span>{{.Label}}</span>
+    <span class="pill {{if and (gt .Count 0) (eq .Key "has_gaps")}}pill-warn{{end}}">{{.Count}}</span>
+  </a>
+{{end}}
+{{end}}
+
+{{define "library_series_list"}}
+{{if not .Rows}}
+  <div class="empty-state">
+    {{if or .Search (ne .ActiveStatus "all")}}
+      No shelved series match the current filter or search query.
+    {{else}}
+      No shelved books currently have a <strong>Series</strong> tag.
+    {{end}}
+  </div>
+{{else}}
+  <div class="series-list">
+    {{range .Rows}}
+    <section class="series-card {{if .IsExpanded}}is-open{{end}}"
+             data-series-key="{{.SeriesKey}}"
+             data-series-url-key="{{.SeriesURLKey}}">
+      <div class="series-row"
+           role="button"
+           tabindex="0"
+           aria-expanded="{{if .IsExpanded}}true{{else}}false{{end}}"
+           aria-controls="series-expand-{{.SeriesDOMID}}"
+           onclick="forgeToggleSeriesRow(this)"
+           onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();forgeToggleSeriesRow(this);}">
+        <span class="series-caret" aria-hidden="true">{{if .IsExpanded}}▾{{else}}▸{{end}}</span>
+        <div class="series-row-main">
+          <div class="series-row-title-line">
+            <strong class="series-name" title="{{.DisplayName}}">{{.DisplayName}}</strong>
+            <span class="series-author" title="{{.AuthorDisplay}}">{{if .AuthorDisplay}}{{.AuthorDisplay}}{{else}}<em>(no author)</em>{{end}}</span>
+          </div>
+          <div class="series-row-sub">{{.CoverageDisplay}}</div>
+        </div>
+        <div class="series-row-meta">
+          <span class="series-owned-pill" title="Shelved books owned in this series">{{.OwnedCount}} {{if eq .OwnedCount 1}}book{{else}}books{{end}}</span>
+          <span class="badge {{.StatusClass}}">{{.StatusLabel}}</span>
+        </div>
+      </div>
+      <div id="series-expand-{{.SeriesDOMID}}"
+           class="series-expand-body"
+           {{if not .IsExpanded}}style="display:none;"{{end}}>
+        {{if and .IsExpanded .ExpandedDetail}}
+          {{template "library_series_books" .ExpandedDetail}}
+        {{end}}
+      </div>
+    </section>
+    {{end}}
+  </div>
+{{end}}
+{{end}}
+
+{{define "library_series_view"}}
+<div class="toolbar">
+  <div class="toolbar-group">
+    {{template "library_lens_bar" .}}
+    <span class="toolbar-divider" aria-hidden="true"></span>
+    <form id="series-filter-form"
+          class="toolbar-group"
+          hx-get="/ui/library/series/list"
+          hx-target="#series-list-container"
+          hx-trigger="input changed delay:200ms from:#book-search, change from:#series-sort, change from:#series-novellas, forgePageChanged from:body"
+          onsubmit="return false;">
+      <input id="series-status" type="hidden" name="status" value="{{.Series.ActiveStatus}}">
+      <input id="book-search" type="text" name="q" value="{{.Series.Search}}" placeholder="Filter series or author… (/)" style="width: 230px;">
+      <select id="series-sort" name="sort" title="Sort series list">
+        <option value="name" {{if eq .Series.SortBy "name"}}selected{{end}}>Sort: Name A–Z</option>
+        <option value="gaps" {{if eq .Series.SortBy "gaps"}}selected{{end}}>Sort: Most Gaps</option>
+        <option value="owned" {{if eq .Series.SortBy "owned"}}selected{{end}}>Sort: Owned Count</option>
+      </select>
+      <label class="inline-check-label" title="Include .5 novellas and 0 prequels in expanded series listings (they never cause integer gap alerts)">
+        <input id="series-novellas" type="checkbox" name="novellas" value="1" {{if .Series.IncludeNovellas}}checked{{end}}>
+        <span>Show .5 / 0 novellas &amp; prequels</span>
+      </label>
+      <input id="book-page" type="hidden" name="page" value="{{.Pager.Page}}">
+      <input id="series-open-keys" type="hidden" name="open" value="{{.Series.OpenKeysRaw}}">
+    </form>
+  </div>
+
+  <div class="toolbar-group">
+    <div id="table-pager" class="pager-group">{{template "table_pager" .Pager}}</div>
+    {{template "keys_button"}}
+  </div>
+</div>
+
+<div id="series-filter-chips" class="health-chips-bar">
+  {{template "series_filter_chips_inner" .Series}}
+</div>
+
+<div class="series-list-wrap"
+     hx-get="/ui/library/series/list"
+     hx-include="#series-status,#book-search,#series-sort,#series-novellas,#book-page,#series-open-keys"
+     hx-trigger="sse:book.updated, sse:job.completed, forgeBookSaved from:body, forgeBookDeleted from:body"
+     hx-target="#series-list-container">
+  <div id="series-list-container">
+    {{template "library_series_list" .Series}}
+  </div>
+</div>
+{{end}}
