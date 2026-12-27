@@ -22,7 +22,7 @@
     {{end}}
   </td>
   <td style="text-align: right;">
-    {{if and (not .Reverted) (not .Failed) (ne .Operation "revert")}}
+    {{if .CanRevert}}
       <button class="btn btn-xs btn-warn"
               hx-post="/ui/operations/{{.ID}}/revert"
               hx-target="#operations-table-body"

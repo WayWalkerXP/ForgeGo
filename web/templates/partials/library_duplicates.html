@@ -8,7 +8,7 @@
      hx-push-url="/library?lens=duplicates&amp;tier={{.Key}}"
      title="{{.Tooltip}}">
     <span>{{.Label}}</span>
-    <span class="pill {{if and (gt .Count 0) (ne .Key "all")}}pill-warn{{end}}">{{.Count}}</span>
+    <span class="pill {{if and (gt .Count 0) (ne .Key "all") (ne .Key "ignored")}}pill-warn{{end}}">{{.Count}}</span>
   </a>
 {{end}}
 {{end}}
@@ -24,21 +24,111 @@
 {{end}}
 
 {{define "duplicates_groups_list"}}
-{{if not .Groups}}
+{{$activeTier := .ActiveTier}}
+{{$search := .Search}}
+{{if eq .ActiveTier "ignored"}}
+  {{if not .IgnoredPairs}}
+    <div class="empty-state">
+      {{if .Search}}
+        No ignored pairs match the current search filter.
+      {{else}}
+        No pairs are currently marked <strong>Not Duplicates</strong>.
+      {{end}}
+    </div>
+  {{else}}
+    <div class="dup-groups-list">
+      {{range .IgnoredPairs}}
+      <section class="dup-group-card" data-ignored-pair="{{.BookIDA}}:{{.BookIDB}}">
+        <header class="dup-group-head">
+          <div class="dup-group-head-left">
+            <span class="badge badge-subtle">Ignored Pair</span>
+            <span class="muted" style="font-size:11px;">Ignored {{.IgnoredAt}} · Skipped on future duplicate scans</span>
+          </div>
+          <div class="dup-group-head-right">
+            <form hx-post="/ui/library/duplicates/ignored/unignore"
+                  hx-target="#duplicates-groups-container"
+                  hx-swap="innerHTML"
+                  style="display:inline;">
+              <input type="hidden" name="book_id_a" value="{{.BookIDA}}">
+              <input type="hidden" name="book_id_b" value="{{.BookIDB}}">
+              <input type="hidden" name="q" value="{{$search}}">
+              <button type="submit" class="btn btn-xs" title="Allow future scans to detect this pair again">Un-ignore</button>
+            </form>
+          </div>
+        </header>
+        <div class="dup-members-grid">
+          <article class="dup-member-card">
+            <div class="dup-member-top">
+              <div class="dup-member-info">
+                <div class="dup-member-title-row">
+                  <strong class="dup-member-title" title="{{.BookA.Title}}">{{.BookA.Title}}</strong>
+                </div>
+                <div class="dup-member-meta">
+                  <span>{{if .BookA.Author}}{{.BookA.Author}}{{else}}<em>(no author)</em>{{end}}</span>
+                  {{if .BookA.Narrator}}<span class="muted"> · {{.BookA.Narrator}}</span>{{end}}
+                  {{if .BookA.SeriesDisplay}}<span class="dup-series-tag"> · {{.BookA.SeriesDisplay}}</span>{{end}}
+                </div>
+                <div class="dup-member-tech">
+                  <span>{{.BookA.FormatCodec}}</span><span>·</span><strong>{{.BookA.AudioDisplay}}</strong><span>·</span><span>{{.BookA.DurationDisplay}}</span><span>·</span><span>{{.BookA.SizeDisplay}}</span>
+                </div>
+                <div class="dup-member-path" title="{{.BookA.RelativePath}}">
+                  <span class="muted" title="{{.BookA.ForgeID}}">{{.BookA.ShortID}}</span>
+                  <code>{{.BookA.RelativePath}}</code>
+                </div>
+              </div>
+            </div>
+            <div class="dup-member-actions">
+              <button type="button" class="btn btn-xs btn-play" onclick="openPlayer('{{.BookA.ForgeID}}')">▶ Sample</button>
+              <button type="button" class="btn btn-xs" hx-get="/ui/books/{{.BookA.ForgeID}}/modal?tab=library&amp;mode=edit" hx-target="#modal-root" hx-swap="innerHTML">Inspect…</button>
+            </div>
+          </article>
+
+          <article class="dup-member-card">
+            <div class="dup-member-top">
+              <div class="dup-member-info">
+                <div class="dup-member-title-row">
+                  <strong class="dup-member-title" title="{{.BookB.Title}}">{{.BookB.Title}}</strong>
+                </div>
+                <div class="dup-member-meta">
+                  <span>{{if .BookB.Author}}{{.BookB.Author}}{{else}}<em>(no author)</em>{{end}}</span>
+                  {{if .BookB.Narrator}}<span class="muted"> · {{.BookB.Narrator}}</span>{{end}}
+                  {{if .BookB.SeriesDisplay}}<span class="dup-series-tag"> · {{.BookB.SeriesDisplay}}</span>{{end}}
+                </div>
+                <div class="dup-member-tech">
+                  <span>{{.BookB.FormatCodec}}</span><span>·</span><strong>{{.BookB.AudioDisplay}}</strong><span>·</span><span>{{.BookB.DurationDisplay}}</span><span>·</span><span>{{.BookB.SizeDisplay}}</span>
+                </div>
+                <div class="dup-member-path" title="{{.BookB.RelativePath}}">
+                  <span class="muted" title="{{.BookB.ForgeID}}">{{.BookB.ShortID}}</span>
+                  <code>{{.BookB.RelativePath}}</code>
+                </div>
+              </div>
+            </div>
+            <div class="dup-member-actions">
+              <button type="button" class="btn btn-xs btn-play" onclick="openPlayer('{{.BookB.ForgeID}}')">▶ Sample</button>
+              <button type="button" class="btn btn-xs" hx-get="/ui/books/{{.BookB.ForgeID}}/modal?tab=library&amp;mode=edit" hx-target="#modal-root" hx-swap="innerHTML">Inspect…</button>
+            </div>
+          </article>
+        </div>
+      </section>
+      {{end}}
+    </div>
+  {{end}}
+{{else if not .Groups}}
   <div class="empty-state">
     {{if .ScanStatus.ScanRunning}}
       Library duplicate scan is currently running. Results will appear automatically when finished.
     {{else if not .ScanStatus.HasScanned}}
-      No retroactive duplicate scan has been run yet. Click <strong>Run Scan</strong> above to analyze your shelved library (strictly read-only).
+      No retroactive duplicate scan has been run yet. Click <strong>Run Scan</strong> above to analyze your shelved library.
     {{else if or .Search (ne .ActiveTier "all")}}
       No duplicate candidate groups match the current tier/search filter.
     {{else}}
-      No duplicate candidate groups detected across your shelved library.
+      No open duplicate candidate groups across your shelved library.
     {{end}}
   </div>
 {{else}}
   <div class="dup-groups-list">
     {{range .Groups}}
+    {{$group := .}}
     <section class="dup-group-card" data-dup-group="{{.ID}}">
       <header class="dup-group-head">
         <div class="dup-group-head-left">
@@ -50,8 +140,20 @@
             <span class="badge {{.RuntimeClass}}">{{.RuntimeNote}}</span>
           {{end}}
         </div>
-        <div class="dup-group-head-right muted" style="font-size:11px;">
-          Group #{{.ID}}
+        <div class="dup-group-head-right" style="display:flex;align-items:center;gap:8px;">
+          <form hx-post="/ui/library/duplicates/groups/{{.ID}}/ignore"
+                hx-target="#duplicates-groups-container"
+                hx-swap="innerHTML"
+                style="display:inline;">
+            <input type="hidden" name="tier" value="{{$activeTier}}">
+            <input type="hidden" name="q" value="{{$search}}">
+            <button type="submit"
+                    class="btn btn-xs"
+                    title="Mark {{if gt .MemberCount 2}}all pairs in this group{{else}}this pair{{end}} as Not Duplicates and exclude from future scans">
+              {{if gt .MemberCount 2}}All Not Duplicates{{else}}Not Duplicates{{end}}
+            </button>
+          </form>
+          <span class="muted" style="font-size:11px;">Group #{{.ID}}</span>
         </div>
       </header>
 
@@ -121,6 +223,63 @@
                     hx-get="/ui/books/{{.ForgeID}}/modal?tab=library&amp;mode=edit"
                     hx-target="#modal-root"
                     hx-swap="innerHTML">Inspect…</button>
+
+            {{if not .IsRecommended}}
+              <form hx-post="/ui/library/duplicates/groups/{{$group.ID}}/move-holding"
+                    hx-target="#duplicates-groups-container"
+                    hx-swap="innerHTML"
+                    style="display:inline;">
+                <input type="hidden" name="winner_id" value="{{$group.WinnerID}}">
+                <input type="hidden" name="loser_id" value="{{.ForgeID}}">
+                <input type="hidden" name="tier" value="{{$activeTier}}">
+                <input type="hidden" name="q" value="{{$search}}">
+                <button type="submit"
+                        class="btn btn-xs btn-ok"
+                        title="Keep recommended copy and move this copy safely to Holding -> Duplicates">
+                  Move to Holding (Duplicates)
+                </button>
+              </form>
+
+              <button type="button"
+                      class="btn btn-xs"
+                      title="Pull metadata and/or cover art from this copy onto the kept copy, then dispose this copy"
+                      hx-get="/ui/library/duplicates/groups/{{$group.ID}}/transplant?winner_id={{$group.WinnerID}}&amp;loser_id={{.ForgeID}}&amp;tier={{$activeTier}}"
+                      hx-target="#modal-root"
+                      hx-swap="innerHTML">Pull Metadata/Cover…</button>
+
+              <button type="button"
+                      class="btn btn-xs btn-danger"
+                      title="Open permanent delete confirmation for this copy"
+                      hx-get="/ui/books/{{.ForgeID}}/delete-confirm?tab=library&amp;from=duplicates&amp;group_id={{$group.ID}}&amp;winner_id={{$group.WinnerID}}"
+                      hx-target="#modal-root"
+                      hx-swap="innerHTML">Delete…</button>
+
+              <form hx-post="/ui/library/duplicates/groups/{{$group.ID}}/recommend"
+                    hx-target="#duplicates-groups-container"
+                    hx-swap="innerHTML"
+                    style="display:inline;">
+                <input type="hidden" name="winner_id" value="{{.ForgeID}}">
+                <input type="hidden" name="tier" value="{{$activeTier}}">
+                <input type="hidden" name="q" value="{{$search}}">
+                <button type="submit"
+                        class="btn btn-xs"
+                        title="Promote this copy to be the kept winner">Set as Keep</button>
+              </form>
+
+              {{if gt $group.MemberCount 2}}
+                <form hx-post="/ui/library/duplicates/groups/{{$group.ID}}/ignore"
+                      hx-target="#duplicates-groups-container"
+                      hx-swap="innerHTML"
+                      style="display:inline;">
+                  <input type="hidden" name="loser_id" value="{{.ForgeID}}">
+                  <input type="hidden" name="tier" value="{{$activeTier}}">
+                  <input type="hidden" name="q" value="{{$search}}">
+                  <button type="submit"
+                          class="btn btn-xs"
+                          title="Mark only this copy as Not Duplicate of the remaining copies in this group">Not Duplicate</button>
+                </form>
+              {{end}}
+            {{end}}
           </div>
         </article>
         {{end}}
@@ -158,7 +317,7 @@
             hx-post="/ui/library/duplicates/scan"
             hx-target="#toast-area"
             hx-swap="innerHTML"
-            title="Run read-only retroactive duplicate scan across all shelved library books">
+            title="Run retroactive duplicate scan across all shelved library books">
       Run Scan
     </button>
     {{template "keys_button"}}

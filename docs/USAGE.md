@@ -91,10 +91,15 @@ The Web UI is served at `http://<host>:<port>/` with a **Gruvbox Dark** default 
 ### Views & Keyboard Shortcuts
 1. **Incoming (`/`) & Library (`/library`):**
    - **Library Lens Bar:** Single-row segmented lens switcher inside the Library toolbar (**All Books** `?lens=all` | **Duplicates** `?lens=duplicates` | **Health** `?lens=health`) while keeping `#mini-player` outside swapped regions so playback continues uninterrupted.
-   - **Library Duplicates Lens (`?lens=duplicates` — Read-Only Scanner):**
+   - **Library Duplicates Lens (`?lens=duplicates` — Retroactive Scanner & Disposition):**
      - Distinct from the **Holding → Duplicates** view (which manages files set aside in `duplicates_dir`), the Library **Duplicates** lens scans active shelved books in `library_dir` via a background `library_duplicate_scan` job (**Run Scan** button).
-     - Filters groups by **All**, **Exact / ASIN** (Tier 1: identical fingerprint, matching ASIN, or exact normalized Author + Title), and **Fuzzy** (Tier 2: stripped subtitle/edition/series-prefix matching weighted by runtime delta, flagging large runtime deltas for abridged/alternate-narrator/omnibus review).
-     - Displays side-by-side read-only comparison cards with automatic **★ Recommended Keep** scoring (`M4B > MP3/multi-file > chaptered > higher bitrate > cover/metadata`), runtime delta %, **▶ Sample** audio playback, and **Inspect…** (`book_modal`). Destructive disposition actions are intentionally deferred to Stage 4B.
+     - Filters groups by **All**, **Exact / ASIN** (Tier 1: identical fingerprint, matching ASIN, or exact normalized Author + Title), **Fuzzy** (Tier 2: stripped subtitle/edition/series-prefix matching weighted by runtime delta, flagging large runtime deltas for abridged/alternate-narrator/omnibus review), and **Ignored (N)** (pairs marked **Not Duplicates**, with one-click **Un-ignore**).
+     - Displays side-by-side comparison cards with automatic **★ Recommended Keep** scoring (`M4B > MP3/multi-file > chaptered > higher bitrate > cover/metadata`), runtime delta %, **▶ Sample** audio playback, **Inspect…** (`book_modal`), and immediate inline HTMX disposition controls (with pre-flight writability checks, empty-parent pruning below `library_dir`, and `operations_log` audit entries):
+       - **Move to Holding (Duplicates):** Primary safe action — moves the losing copy to **Holding → Duplicates** (`duplicates_dir`, never `archive_dir`) with collision-safe naming, links it to the kept winner for Holding comparison, removes the disposed SQLite row, and reconciles 2- or 3+ copy groups (revertible from `/jobs`).
+       - **Pull Metadata/Cover… (Transplant):** Opens a side-by-side comparison modal to pull metadata (fill blanks or overwrite) and/or cover art from the other copy onto the kept audio, rewrites embedded tags/cover, moves the kept copy to its canonical `naming.go` path, and disposes of the other copy (default: Holding → Duplicates, or confirmed permanent delete).
+       - **Delete…:** Opens the permanent delete confirmation modal before deleting the losing file/folder from disk and SQLite.
+       - **Set as Keep:** Swaps which copy in the group is treated as the kept winner.
+       - **Not Duplicates** / **All Not Duplicates** / per-member **Not Duplicate:** Writes canonical pairs (`book_id_a < book_id_b`) to `duplicate_ignored_pairs`, immediately dismisses/reconciles the group, and excludes those pairs from all future duplicate scans until un-ignored.
    - **Library Health Lens (`?lens=health`):**
      - **Audit Issues (Read-Only):** Compact filter chips with live counts for **Missing Cover**, **Non-M4B / Multi-file**, **Unchaptered M4B**, **Missing Narrator**, **Missing Series**, **Sparse Metadata** (missing ASIN, year, author, title, or series `#`), and DB-driven **Path Drift** (comparing stored SQLite paths against `naming.go` rules with zero library disk walks). Each row shows compact reason pills (`no cover`, `0 ch`, `no narrator`, `no series`, `no asin`, `no year`, `drift`, etc.) while reusing the dense book table, pagination, edit modal, and sampling player. (Run **Sync Library** once after upgrading to backfill cover/chapter flags for pre-existing rows.)
      - **Normalize Entities (Batch Rename / Merge):** Switch between **Authors**, **Series**, and **Narrators**, filter or show near-duplicate variant clusters (normalizing case, punctuation, whitespace, apostrophes, `&`, and initial spacing such as `"J.R.R. Tolkien"` vs `"J. R. R. Tolkien"`), multi-select source names, enter the canonical target name, and review the exact affected-book & move preview before running. Executes as a background `library_batch_normalize` job (streaming live progress to the header **Jobs** pill) with per-book pre-flight writability checks, embedded tag writes, collision-safe canonical moves, empty-parent pruning strictly below `library_dir`, `operations_log` audit entries (with one-click **Revert**), and per-book fault isolation.
@@ -115,7 +120,7 @@ The Web UI is served at `http://<host>:<port>/` with a **Gruvbox Dark** default 
    - Shortcuts: `j` / `k` next/previous proposal, `a` Approve & Apply (including any inline edits you typed), `r` Reject, `u` Revert an applied proposal, `d` Acknowledge & Clear.
 3. **Jobs & History (`/jobs`):**
    - **Live Job Queue:** Real-time SSE progress bars (`queued`/`running`/`done`/`failed`/`cancelled`), per-book progress, `Started` / `End` / live `Duration`, error details, and **Cancel** buttons.
-   - **Operations History:** Audit trail of every `tag_write`, `move`, `convert`, `ai_apply`, `normalize`, `normalize_failed`, and `revert` operation with one-click **Revert** on succeeded mutations.
+   - **Operations History:** Audit trail of every `tag_write`, `move`, `convert`, `ai_apply`, `normalize`, `normalize_failed`, `duplicate_resolve`, and `revert` operation with one-click **Revert** on revertible mutations (permanent deletes are recorded for audit without a Revert button).
 4. **Holding (`/holding`, alias `/archive`):**
    - Segmented two-lens workspace (**Archive** `?lens=archive` for `paths.archive_dir` | **Duplicates** `?lens=duplicates` for `paths.duplicates_dir` / `<incoming_dir>/duplicates`) keeping `#mini-player` outside swapped regions so playback continues across lens switches.
    - Lists converted originals / retired library copies (`Archive`) or set-aside incoming duplicates (`Duplicates`) alongside their matched shelved Library book.
@@ -226,6 +231,7 @@ Every mutation writes `before_json` and `after_json` snapshots to `operations_lo
 - **`move` (shelve):** Atomically moves the file back to its pre-shelve path, cleans up empty library directories, and restores previous SQLite `relative_path` and `disposition`.
 - **`convert`:** Restores the archived original from `archive_dir` back to `incoming_dir` and removes the converted output.
 - **`normalize`:** Restores the book's previous embedded tags and moves the file back to its pre-normalization path (pruning any empty canonical folders left behind).
+- **`duplicate_resolve`:** Restores losers moved to **Holding → Duplicates** back to their original library path & SQLite record, and for metadata/cover transplants also restores the winner's previous tags and disk path (permanent deletions are logged for audit and cannot be reverted).
 
 Reverting stamps `reverted_at` on the original record (preventing double-revert) and appends a new `operation="revert"` audit entry.
 
@@ -257,8 +263,14 @@ All JSON endpoints live under `http://<host>:<port>/api`:
 | `GET /api/library/entities` | List distinct shelved Authors, Series, or Narrators with near-duplicate grouping (`?kind=`, `?q=`, `?duplicates=true`) |
 | `POST /api/library/normalize/preview` | Preview affected shelved books and canonical path moves for a batch entity rename/merge |
 | `POST /api/library/normalize` | Enqueue a background `library_batch_normalize` job |
-| `GET /api/library/duplicates` | List read-only retroactive duplicate candidate groups (`?tier=all\|exact\|fuzzy`, `?q=`, `?limit=`, `?offset=`) |
+| `GET /api/library/duplicates` | List retroactive duplicate candidate groups or ignored pairs (`?tier=all\|exact\|fuzzy\|ignored`, `?q=`, `?limit=`, `?offset=`) |
 | `POST /api/library/duplicates/scan` | Enqueue a background `library_duplicate_scan` job across shelved library books |
+| `POST /api/library/duplicates/groups/{id}/move-holding` | Move losing duplicate copy safely to Holding → Duplicates (`duplicates_dir`) and reconcile group |
+| `POST /api/library/duplicates/groups/{id}/delete` | Permanently delete losing duplicate copy (`confirm: true` required) and reconcile group |
+| `POST /api/library/duplicates/groups/{id}/transplant` | Pull metadata and/or cover art from loser onto winner, re-path winner canonically, and dispose loser |
+| `POST /api/library/duplicates/groups/{id}/recommend` | Swap the recommended Keep winner for a duplicate group |
+| `POST /api/library/duplicates/groups/{id}/ignore` | Mark a group, member, or explicit pair as Not Duplicates in `duplicate_ignored_pairs` |
+| `POST /api/library/duplicates/ignored/unignore` / `DELETE /api/library/duplicates/ignored` | Remove an ignored pair from `duplicate_ignored_pairs` so future scans detect it again |
 | `GET /api/operations` | List operations (`?forge_id=`, `?limit=`) |
 | `POST /api/operations/{id}/revert` | Revert a recorded operation |
 | `GET /api/settings` | Redacted AI/Audible settings and secret-configured flags |

@@ -68,11 +68,14 @@
             hx-target="#modal-root"
             hx-swap="innerHTML">
         <input type="hidden" name="tab" value="{{.Tab}}">
+        {{if .From}}<input type="hidden" name="from" value="{{.From}}">{{end}}
+        {{if gt .DupGroupID 0}}<input type="hidden" name="dup_group_id" value="{{.DupGroupID}}">{{end}}
+        {{if .DupWinnerID}}<input type="hidden" name="dup_winner_id" value="{{.DupWinnerID}}">{{end}}
         <div class="modal-footer danger-modal-footer">
           <button type="button"
                   id="btn-cancel-delete"
                   class="btn"
-                  onclick="forgeCloseDeleteConfirm()">← No, Keep File (Return to Edit Metadata)</button>
+                  onclick="forgeCloseDeleteConfirm()">{{if eq .From "duplicates"}}← No, Keep File{{else}}← No, Keep File (Return to Edit Metadata){{end}}</button>
           <div style="display:flex;align-items:center;gap:10px;">
             <span class="modal-saving-hint" aria-live="polite"></span>
             <button type="submit"

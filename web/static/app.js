@@ -746,13 +746,15 @@
   window.forgeCloseDeleteConfirm = function () {
     if (modalBusy) return;
     const deleteRoot = document.getElementById("delete-modal-root");
-    if (deleteRoot) {
+    if (deleteRoot && deleteRoot.innerHTML.trim() !== "") {
       deleteRoot.innerHTML = "";
+      const triggerBtn = document.getElementById("btn-open-delete-confirm");
+      if (triggerBtn) {
+        triggerBtn.focus();
+      }
+      return;
     }
-    const triggerBtn = document.getElementById("btn-open-delete-confirm");
-    if (triggerBtn) {
-      triggerBtn.focus();
-    }
+    window.forgeCloseModal();
   };
 
   function syncSortHeaders() {

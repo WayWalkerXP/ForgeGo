@@ -115,19 +115,20 @@ type BookArtifact struct {
 type OperationType string
 
 const (
-	OperationTagWrite        OperationType = "tag_write"
-	OperationMove            OperationType = "move"
-	OperationConvert         OperationType = "convert"
-	OperationAIApply         OperationType = "ai_apply"
-	OperationNormalize       OperationType = "normalize"
-	OperationNormalizeFailed OperationType = "normalize_failed"
-	OperationRevert          OperationType = "revert"
+	OperationTagWrite         OperationType = "tag_write"
+	OperationMove             OperationType = "move"
+	OperationConvert          OperationType = "convert"
+	OperationAIApply          OperationType = "ai_apply"
+	OperationNormalize        OperationType = "normalize"
+	OperationNormalizeFailed  OperationType = "normalize_failed"
+	OperationDuplicateResolve OperationType = "duplicate_resolve"
+	OperationRevert           OperationType = "revert"
 )
 
 // Valid reports whether o is a recognized operation type.
 func (o OperationType) Valid() bool {
 	switch o {
-	case OperationTagWrite, OperationMove, OperationConvert, OperationAIApply, OperationNormalize, OperationNormalizeFailed, OperationRevert:
+	case OperationTagWrite, OperationMove, OperationConvert, OperationAIApply, OperationNormalize, OperationNormalizeFailed, OperationDuplicateResolve, OperationRevert:
 		return true
 	default:
 		return false
@@ -400,4 +401,13 @@ type DuplicateCounts struct {
 	ExactOpen     int        `json:"exact_open"`
 	FuzzyOpen     int        `json:"fuzzy_open"`
 	LastUpdatedAt *time.Time `json:"last_updated_at,omitempty"`
+}
+
+// IgnoredDuplicatePairDetail pairs an ignored book pair with full Book metadata for UI display.
+type IgnoredDuplicatePairDetail struct {
+	BookIDA   string    `json:"book_id_a"`
+	BookIDB   string    `json:"book_id_b"`
+	BookA     Book      `json:"book_a"`
+	BookB     Book      `json:"book_b"`
+	CreatedAt time.Time `json:"created_at"`
 }

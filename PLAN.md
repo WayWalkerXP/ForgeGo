@@ -138,16 +138,17 @@ Split into two sub-stages to tune matching accuracy before enabling file removal
   - Activate the `Duplicates` lens inside `Library` with a **Run Scan** button, tier filter chips (`All`, `Exact/ASIN`, `Fuzzy`), and compact comparison cards showing format, codec/bitrate, chapters, duration + delta %, file size, disk path, recommended badge, and mini-player buttons for each copy.
   - **No Archive or Delete actions wired in 4A.**
 
-### Stage 4B: Disposition Actions
-- **Backend (`internal/api/`, `internal/pipeline/`):**
-  - Reuse `archive_manage.go`, `delete.go`, and `shelve_collision.go` / `0008_duplicate_upgrade_options.sql` logic to expose immediate library disposition actions:
-    - **Keep Winner / Move Loser to Holding (`archive_dir`)** (primary action — routes loser into the Holding → Archive safety net; note the former Archive tab was renamed **Holding** with `Archive` and `Duplicates` lenses).
-    - **Keep Winner / Delete Loser** (explicit confirmation via `delete_confirm_modal`).
-    - **Keep Winner's Audio + Pull Loser's Metadata/Cover** (transplant metadata/cover, rewrite tags, re-verify canonical path, then archive/delete loser).
-    - **Keep Both (Ignore Pair)** (persists to `duplicate_ignored_pairs` and dismisses candidate).
-  - Record all actions in `operations.go` and remove resolved candidates from `duplicate_groups`.
-- **UI (`partials/duplicate_modal.html`, `partials/library_duplicates.html`):**
-  - Wire disposition buttons with `Archive Loser` as primary and `Delete Loser` adjacent.
+### Stage 4B: Disposition Actions & Ignored Pairs Management
+- **Schema (`0012_duplicate_disposition_ops.sql`):**
+  - Expands `operations_log.operation` CHECK constraint to include `'duplicate_resolve'`.
+- **Backend (`internal/api/`, `internal/pipeline/duplicates_dispose.go`, `internal/pipeline/operations.go`):**
+  - Immediate library duplicate disposition endpoints with pre-flight writability checks, collision safety, empty-parent pruning strictly below `library_dir`, group reconciliation for 2+ and 3+ copy groups, and full before/after `operations_log` recording (`duplicate_resolve`, revertible for Holding moves and transplants):
+    - **Keep Winner / Move Loser to Holding → Duplicates (`duplicates_dir`)** (primary action — routes loser into Holding → Duplicates, never `archive_dir`, and links a `duplicate_conflicts` row to the kept winner).
+    - **Keep Winner / Delete Loser** (explicit confirmation via `delete_confirm_modal` + `DeleteBookPermanently`).
+    - **Keep Winner's Audio + Pull Loser's Metadata/Cover (Transplant)** (pulls metadata and/or cover onto winner, rewrites embedded tags/cover via pure-Go MP4 atoms, disposes loser first so canonical folder collisions with the loser clear cleanly, moves winner to its canonical `naming.go` path, and updates SQLite).
+    - **Mark as Not Duplicates (Ignore Pair) & Un-ignore** (writes canonical pairs `book_id_a < book_id_b` into `duplicate_ignored_pairs`, immediately dismisses/reconciles active groups, skips ignored pairs on future scans, and allows reversing via `Un-ignore`).
+- **UI (`partials/library_duplicates.html`, `partials/library_duplicate_transplant_modal.html`, `partials/delete_confirm_modal.html`):**
+  - Wired inline HTMX disposition buttons (`Move to Holding (Duplicates)`, `Pull Metadata/Cover…`, `Delete…`, `Set as Keep`, `Not Duplicates` / per-member `Not Duplicate`) and an `Ignored (N)` filter chip with `Un-ignore`, keeping `#mini-player` outside swapped regions.
 
 ### Stage 4 Test Gate
 - **4A Gate:** Unit tests for tiered matching, duration delta weighting, recommendation scoring, and ignore-pair exclusion. Run scan across the full live catalog and tune fuzzy thresholds until false positives are minimal.
@@ -181,7 +182,7 @@ Build series-first browsing and instant internal gap detection using only local 
 
 Detect unowned sequels and newly released entries beyond what you already own.
 
-- **Schema (`0011_series_tracking.sql`):**
+- **Schema (`0013_series_tracking.sql`):**
   - `series_watch(series_key PRIMARY KEY, series_name, author_hint, audible_series_id, watched, last_checked_at, last_error)`
   - `series_catalog_entries(series_key, asin, title, sequence_raw, sequence_num, is_novella, is_omnibus, release_date, narrator, fetched_at)`
   - `series_ignored_entries(series_key, entry_key, reason, created_at)`

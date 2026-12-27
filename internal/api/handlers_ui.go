@@ -151,6 +151,9 @@ type deleteConfirmModalVM struct {
 	Book            store.Book
 	ShortID         string
 	Tab             string
+	From            string
+	DupGroupID      int64
+	DupWinnerID     string
 	IsLibrary       bool
 	DisplayTitle    string
 	DurationDisplay string
@@ -283,6 +286,7 @@ type operationRowVM struct {
 	ModelDisplay   string
 	Reverted       bool
 	Failed         bool
+	CanRevert      bool
 	ErrorText      string
 }
 
@@ -969,10 +973,17 @@ func (s *Server) handleBookDeleteConfirmUI(w http.ResponseWriter, r *http.Reques
 		}
 	}
 
+	from := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("from")))
+	dupGroupID, _ := strconv.ParseInt(strings.TrimSpace(r.URL.Query().Get("group_id")), 10, 64)
+	dupWinnerID := strings.TrimSpace(r.URL.Query().Get("winner_id"))
+
 	s.renderTemplate(w, "delete_confirm_modal", deleteConfirmModalVM{
 		Book:            book,
 		ShortID:         shortID(book.ForgeID),
 		Tab:             tab,
+		From:            from,
+		DupGroupID:      dupGroupID,
+		DupWinnerID:     dupWinnerID,
 		IsLibrary:       isLib,
 		DisplayTitle:    bookDisplayName(book),
 		DurationDisplay: formatDuration(book.DurationSec),
@@ -989,9 +1000,20 @@ func (s *Server) handleDeleteBookFileUI(w http.ResponseWriter, r *http.Request) 
 	forgeID := strings.TrimSpace(r.PathValue("id"))
 	_ = r.ParseForm()
 	tab := strings.ToLower(strings.TrimSpace(r.FormValue("tab")))
+	from := strings.ToLower(strings.TrimSpace(r.FormValue("from")))
+	dupGroupID, _ := strconv.ParseInt(strings.TrimSpace(r.FormValue("dup_group_id")), 10, 64)
+	dupWinnerID := strings.TrimSpace(r.FormValue("dup_winner_id"))
 
 	s.cancelActiveBookJobs(r.Context(), forgeID)
-	res, err := s.pipeline.DeleteBookPermanently(r.Context(), forgeID)
+	var (
+		res pipeline.DeleteBookResult
+		err error
+	)
+	if from == "duplicates" {
+		res, err = s.pipeline.DeleteDuplicateLoser(r.Context(), dupGroupID, dupWinnerID, forgeID)
+	} else {
+		res, err = s.pipeline.DeleteBookPermanently(r.Context(), forgeID)
+	}
 	if err != nil {
 		w.Header().Set("HX-Retarget", "#delete-modal-error")
 		w.Header().Set("HX-Reswap", "innerHTML")
@@ -2336,10 +2358,16 @@ func (s *Server) queryOperationRows(ctx context.Context) []operationRowVM {
 		}
 		failed := op.Operation == store.OperationNormalizeFailed
 		errText := ""
+		canRevert := op.RevertedAt == nil && !failed && op.Operation != store.OperationRevert
 		if failed {
 			var failSnap pipeline.NormalizeFailureSnapshot
 			if err := json.Unmarshal([]byte(op.AfterJSON), &failSnap); err == nil {
 				errText = failSnap.Error
+			}
+		} else if op.Operation == store.OperationDuplicateResolve {
+			var dupSnap pipeline.DuplicateResolveSnapshot
+			if err := json.Unmarshal([]byte(op.AfterJSON), &dupSnap); err == nil && dupSnap.Deleted {
+				canRevert = false
 			}
 		}
 		rows = append(rows, operationRowVM{
@@ -2352,6 +2380,7 @@ func (s *Server) queryOperationRows(ctx context.Context) []operationRowVM {
 			ModelDisplay:   modelDisp,
 			Reverted:       op.RevertedAt != nil,
 			Failed:         failed,
+			CanRevert:      canRevert,
 			ErrorText:      errText,
 		})
 	}
