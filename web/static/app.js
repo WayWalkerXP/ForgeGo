@@ -53,6 +53,11 @@
     if (!link || link.target || link.hasAttribute("download")) {
       return;
     }
+    // HTMX-driven links (e.g. Library lens switches) swap in-place without
+    // unloading the page, so keep SSE and #mini-player playback active.
+    if (link.hasAttribute("hx-get") || link.hasAttribute("hx-post")) {
+      return;
+    }
     const href = link.getAttribute("href") || "";
     if (!href || href.startsWith("#") || href.startsWith("javascript:")) {
       return;
@@ -880,6 +885,14 @@
       const cancelBtn = target.querySelector("#btn-cancel-delete");
       if (cancelBtn) {
         cancelBtn.focus();
+      }
+      return;
+    }
+    if (target && target.id === "library-lens-root") {
+      syncSortHeaders();
+      syncSearchPlaceholder();
+      if (rememberedForgeId) {
+        applyRowSelection(rememberedForgeId, false);
       }
       return;
     }

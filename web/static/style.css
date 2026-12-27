@@ -1439,3 +1439,131 @@ table.dense thead th.sortable.is-sorted {
   padding: 2px 6px !important;
   font-size: 11px !important;
 }
+
+/* Stage 2: Compact Header Chrome & Library Lens Shell */
+.topbar-divider,
+.toolbar-divider {
+  width: 1px;
+  height: 16px;
+  background: var(--border);
+  display: inline-block;
+  flex-shrink: 0;
+}
+
+.header-jobs-link {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--bg2);
+  border-radius: 2px;
+  background: var(--bg1);
+  color: var(--fg1);
+  padding: 2px 7px;
+  height: 23px;
+  font-size: 11px;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+.header-jobs-link:hover {
+  background: var(--bg2);
+  color: var(--fg0);
+  border-color: var(--bg3);
+}
+
+.header-jobs-link.active {
+  border-color: var(--yellow);
+  background: var(--bg1);
+  color: var(--fg0);
+}
+
+.jobs-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.jobs-pill.is-idle {
+  color: var(--fg4);
+}
+
+.jobs-pill.is-active {
+  color: var(--fg0);
+  font-weight: 600;
+}
+
+.jobs-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--bg3);
+  display: inline-block;
+  flex-shrink: 0;
+}
+
+.jobs-dot.is-pulsing {
+  background: var(--green);
+  box-shadow: 0 0 0 2px rgba(184, 187, 38, 0.25);
+  animation: forge-pulse 1.4s ease-in-out infinite;
+}
+
+.jobs-idle-tag {
+  font-size: 10px;
+  color: var(--fg4);
+}
+
+.btn-icon {
+  padding: 3px 6px;
+  height: 23px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--fg3);
+}
+
+.header-settings-link.active {
+  border-color: var(--yellow);
+  background: var(--bg2);
+  color: var(--fg0);
+}
+
+.lens-workspace {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  min-height: 0;
+}
+
+.lens-bar {
+  display: inline-flex;
+  align-items: center;
+  background: var(--bg0);
+  border: 1px solid var(--bg2);
+  border-radius: 2px;
+  padding: 1px;
+  gap: 1px;
+  flex-shrink: 0;
+}
+
+.lens-seg {
+  padding: 2px 8px;
+  font-size: 11px;
+  line-height: 1.3;
+  color: var(--fg4);
+  border-radius: 2px;
+  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.lens-seg:hover {
+  color: var(--fg0);
+  background: var(--bg1);
+}
+
+.lens-seg.active {
+  background: var(--bg2);
+  color: var(--fg0);
+  font-weight: 700;
+}

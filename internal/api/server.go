@@ -228,6 +228,7 @@ func (s *Server) registerRoutes() error {
 	s.mux.HandleFunc("GET /ui/nav/counts", s.handleNavCountsUI)
 	s.mux.HandleFunc("GET /ui/incoming/table", s.handleIncomingTableUI)
 	s.mux.HandleFunc("GET /ui/incoming/{id}/tracks", s.handleIncomingTracksModalUI)
+	s.mux.HandleFunc("GET /ui/library/lens", s.handleLibraryLensUI)
 	s.mux.HandleFunc("GET /ui/books/table", s.handleBooksTableUI)
 	s.mux.HandleFunc("GET /ui/player/{id}", s.handlePlayerUI)
 	s.mux.HandleFunc("GET /ui/books/{id}/modal", s.handleBookModalUI)

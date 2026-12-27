@@ -174,7 +174,7 @@ func TestArchiveTab_ValidationComparePlayAndDelete(t *testing.T) {
 		t.Fatalf("RecordOperation missing: %v", err)
 	}
 
-	// Verify Archive tab sits between Jobs & History and Settings, and displays all pills & controls.
+	// Verify 4-tab primary nav order (Incoming, Library, Review, Archive) followed by right-aligned Jobs & Settings.
 	pageRec := httptest.NewRecorder()
 	srv.ServeHTTP(pageRec, httptest.NewRequest(http.MethodGet, "/archive", nil))
 	if pageRec.Code != http.StatusOK {
@@ -182,11 +182,12 @@ func TestArchiveTab_ValidationComparePlayAndDelete(t *testing.T) {
 	}
 	html := pageRec.Body.String()
 
-	jobsPos := strings.Index(html, `href="/jobs"`)
+	reviewPos := strings.Index(html, `href="/review"`)
 	archPos := strings.Index(html, `href="/archive"`)
+	jobsPos := strings.Index(html, `href="/jobs"`)
 	settingsPos := strings.Index(html, `href="/settings"`)
-	if !(jobsPos > 0 && archPos > jobsPos && settingsPos > archPos) {
-		t.Errorf("expected Archive tab between Jobs and Settings (jobs=%d archive=%d settings=%d)", jobsPos, archPos, settingsPos)
+	if !(reviewPos > 0 && archPos > reviewPos && jobsPos > archPos && settingsPos > jobsPos) {
+		t.Errorf("expected 4-tab nav ending with Archive followed by right-aligned Jobs & Settings (review=%d archive=%d jobs=%d settings=%d)", reviewPos, archPos, jobsPos, settingsPos)
 	}
 
 	validEntryID := pipeline.ArchiveEntryID("Dune Original.m4b")

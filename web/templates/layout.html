@@ -18,6 +18,7 @@
       <a class="brand" href="/">FORGE</a>
       <span class="muted" style="font-size:10px;margin-right:6px;" title="{{.VersionFull}}">v{{.VersionShort}}</span>
       <nav class="nav-tabs"
+           aria-label="Primary workflow"
            hx-get="/ui/nav/counts"
            hx-swap="none"
            hx-sync="this:replace"
@@ -29,32 +30,42 @@
           Library <span id="nav-pill-library" class="pill">{{.Counts.LibraryBooks}}</span>
         </a>
         <a class="nav-tab {{if eq .ActiveTab "review"}}active{{end}}" href="/review">
-          Review Inbox
+          Review
           {{if gt .Counts.PendingProposals 0}}
             <span id="nav-pill-review" class="pill pill-warn">{{.Counts.PendingProposals}}</span>
           {{else}}
             <span id="nav-pill-review" class="pill">0</span>
           {{end}}
         </a>
-        <a class="nav-tab {{if eq .ActiveTab "jobs"}}active{{end}}" href="/jobs">
-          Jobs &amp; History
-          {{if gt .Counts.ActiveJobs 0}}
-            <span id="nav-pill-jobs" class="pill pill-ok">{{.Counts.ActiveJobs}}</span>
-          {{else}}
-            <span id="nav-pill-jobs" class="pill pill-ok" style="display:none;">0</span>
-          {{end}}
-        </a>
         <a class="nav-tab {{if eq .ActiveTab "archive"}}active{{end}}" href="/archive">
           Archive <span id="nav-pill-archive" class="pill">{{.Counts.ArchivedItems}}</span>
-        </a>
-        <a class="nav-tab {{if eq .ActiveTab "settings"}}active{{end}}" href="/settings">
-          Settings
         </a>
       </nav>
     </div>
     <div class="topbar-right">
       <button class="btn" hx-post="/ui/actions/scan" hx-target="#toast-area" hx-swap="innerHTML">Scan Incoming</button>
       <button class="btn btn-primary" hx-post="/ui/actions/run" hx-target="#toast-area" hx-swap="innerHTML">Run Ready</button>
+      <span class="topbar-divider" aria-hidden="true"></span>
+      <a id="nav-jobs-link"
+         class="header-jobs-link {{if eq .ActiveTab "jobs"}}active{{end}}"
+         href="/jobs"
+         aria-label="Jobs and Operations History">
+        {{if gt .Counts.ActiveJobs 0}}
+          <span id="nav-pill-jobs" class="jobs-pill is-active" title="{{.Counts.ActiveJobs}} active ({{.Counts.RunningJobs}} running, {{.Counts.QueuedJobs}} queued) - click for Jobs &amp; History"><span class="jobs-dot is-pulsing" aria-hidden="true"></span><span class="jobs-label">Jobs</span><span class="pill pill-ok">{{.Counts.ActiveJobs}} active</span></span>
+        {{else}}
+          <span id="nav-pill-jobs" class="jobs-pill is-idle" title="Job queue idle - click for Jobs &amp; History"><span class="jobs-dot" aria-hidden="true"></span><span class="jobs-label">Jobs</span><span class="jobs-idle-tag">Idle</span></span>
+        {{end}}
+      </a>
+      <a id="nav-settings-link"
+         class="btn btn-icon header-settings-link {{if eq .ActiveTab "settings"}}active{{end}}"
+         href="/settings"
+         title="Settings"
+         aria-label="Settings">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="3"></circle>
+          <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+        </svg>
+      </a>
       <button class="btn" type="button" onclick="forgeToggleTheme()" title="Toggle Gruvbox Dark/Light">Theme</button>
       <span class="sse-dot" title="Live SSE connected"></span>
     </div>
