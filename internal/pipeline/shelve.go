@@ -72,6 +72,12 @@ func ArchiveOriginal(srcPath, sourceRoot, archiveRoot string) (string, error) {
 		return "", fmt.Errorf("stat source %q for archive: %w", srcPath, err)
 	}
 
+	// Verify source can be moved/unlinked before copying bytes into archiveRoot
+	// so permission errors never leave a duplicate copy stranded in archiveRoot.
+	if err := verifySourceMovable(srcPath); err != nil {
+		return "", fmt.Errorf("archiving %q -> %q: %w", srcPath, dest, err)
+	}
+
 	if !info.IsDir() {
 		if err := AtomicMove(srcPath, dest); err != nil {
 			return "", fmt.Errorf("archiving file %q -> %q: %w", srcPath, dest, err)
