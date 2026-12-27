@@ -147,15 +147,17 @@ func TestStage2_LibraryLensShellAndMiniPlayerIsolation(t *testing.T) {
 			}
 		}
 
-		// Stage 3 renders All Books + Health lenses (no disabled/dead placeholder lenses for later stages).
+		// Stage 4A renders All Books + Duplicates + Health lenses (no disabled/dead placeholder lenses for later stages).
 		lensBarStart := strings.Index(html, `<div class="lens-bar"`)
 		lensBarEnd := strings.Index(html[lensBarStart:], `</div>`)
 		lensBarHTML := html[lensBarStart : lensBarStart+lensBarEnd]
-		if got := strings.Count(lensBarHTML, `class="lens-seg`); got != 2 {
-			t.Errorf("GET %s lens count = %d, want 2 (All Books + Health)\nlens bar:\n%s", path, got, lensBarHTML)
+		if got := strings.Count(lensBarHTML, `class="lens-seg`); got != 3 {
+			t.Errorf("GET %s lens count = %d, want 3 (All Books + Duplicates + Health)\nlens bar:\n%s", path, got, lensBarHTML)
 		}
-		if !strings.Contains(lensBarHTML, `>Health</a>`) {
-			t.Errorf("GET %s lens bar missing active Health lens\nlens bar:\n%s", path, lensBarHTML)
+		for _, lbl := range []string{`>Duplicates</a>`, `>Health</a>`} {
+			if !strings.Contains(lensBarHTML, lbl) {
+				t.Errorf("GET %s lens bar missing %s\nlens bar:\n%s", path, lbl, lensBarHTML)
+			}
 		}
 
 		// #mini-player MUST sit outside </main> (and thus outside #library-lens-root).

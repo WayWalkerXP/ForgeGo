@@ -300,3 +300,104 @@ type IncomingTrackOverride struct {
 	ChapterTitle string    `json:"chapter_title"`
 	UpdatedAt    time.Time `json:"updated_at"`
 }
+
+// DuplicateMatchTier classifies how a retroactive library duplicate group matched.
+type DuplicateMatchTier string
+
+const (
+	DupTierExactFingerprint DuplicateMatchTier = "exact_fingerprint"
+	DupTierExactASIN        DuplicateMatchTier = "exact_asin"
+	DupTierExactAuthorTitle DuplicateMatchTier = "exact_author_title"
+	DupTierFuzzy            DuplicateMatchTier = "fuzzy"
+)
+
+// Valid reports whether t is a recognized duplicate match tier.
+func (t DuplicateMatchTier) Valid() bool {
+	switch t {
+	case DupTierExactFingerprint, DupTierExactASIN, DupTierExactAuthorTitle, DupTierFuzzy:
+		return true
+	default:
+		return false
+	}
+}
+
+// IsExact reports whether t is a Tier 1 deterministic match.
+func (t DuplicateMatchTier) IsExact() bool {
+	return t == DupTierExactFingerprint || t == DupTierExactASIN || t == DupTierExactAuthorTitle
+}
+
+// DuplicateGroupStatus tracks the lifecycle state of a retroactive duplicate group.
+type DuplicateGroupStatus string
+
+const (
+	DupGroupOpen      DuplicateGroupStatus = "open"
+	DupGroupResolved  DuplicateGroupStatus = "resolved"
+	DupGroupDismissed DuplicateGroupStatus = "dismissed"
+)
+
+// Valid reports whether s is a recognized duplicate group status.
+func (s DuplicateGroupStatus) Valid() bool {
+	switch s {
+	case DupGroupOpen, DupGroupResolved, DupGroupDismissed:
+		return true
+	default:
+		return false
+	}
+}
+
+// DuplicateGroupMemberInput describes one member to insert during a duplicate scan.
+type DuplicateGroupMemberInput struct {
+	BookID           string
+	DurationDeltaPct float64
+	KeepScore        int
+}
+
+// DuplicateGroupInput describes one candidate group to persist during a duplicate scan.
+type DuplicateGroupInput struct {
+	MatchTier         DuplicateMatchTier
+	MatchReason       string
+	Confidence        float64
+	RecommendedBookID string
+	RecommendReason   string
+	Members           []DuplicateGroupMemberInput
+}
+
+// DuplicateGroupMember pairs a stored membership record with its full Book row.
+type DuplicateGroupMember struct {
+	GroupID          int64   `json:"group_id"`
+	Book             Book    `json:"book"`
+	DurationDeltaPct float64 `json:"duration_delta_pct"`
+	KeepScore        int     `json:"keep_score"`
+	IsRecommended    bool    `json:"is_recommended"`
+}
+
+// DuplicateGroup represents one retroactive library duplicate group and its member copies.
+type DuplicateGroup struct {
+	ID                int64                  `json:"id"`
+	MatchTier         DuplicateMatchTier     `json:"match_tier"`
+	MatchReason       string                 `json:"match_reason"`
+	Confidence        float64                `json:"confidence"`
+	RecommendedBookID string                 `json:"recommended_book_id"`
+	RecommendReason   string                 `json:"recommend_reason"`
+	Status            DuplicateGroupStatus   `json:"status"`
+	CreatedAt         time.Time              `json:"created_at"`
+	UpdatedAt         time.Time              `json:"updated_at"`
+	Members           []DuplicateGroupMember `json:"members"`
+}
+
+// DuplicateGroupFilter narrows results returned by ListDuplicateGroups.
+type DuplicateGroupFilter struct {
+	Tier   string // "" / "all" | "exact" | "fuzzy"
+	Search string
+	Status DuplicateGroupStatus
+	Limit  int
+	Offset int
+}
+
+// DuplicateCounts summarizes open duplicate candidate groups across tiers.
+type DuplicateCounts struct {
+	TotalOpen     int        `json:"total_open"`
+	ExactOpen     int        `json:"exact_open"`
+	FuzzyOpen     int        `json:"fuzzy_open"`
+	LastUpdatedAt *time.Time `json:"last_updated_at,omitempty"`
+}

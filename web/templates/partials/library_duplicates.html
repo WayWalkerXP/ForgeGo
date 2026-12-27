@@ -1,0 +1,181 @@
+{{define "duplicates_tier_chips_inner"}}
+{{range .}}
+  <a class="health-chip {{if .Active}}active{{end}} {{if gt .Count 0}}has-count{{end}}"
+     href="/library?lens=duplicates&amp;tier={{.Key}}"
+     hx-get="/ui/library/lens?lens=duplicates&amp;tier={{.Key}}"
+     hx-target="#library-lens-root"
+     hx-swap="innerHTML"
+     hx-push-url="/library?lens=duplicates&amp;tier={{.Key}}"
+     title="{{.Tooltip}}">
+    <span>{{.Label}}</span>
+    <span class="pill {{if and (gt .Count 0) (ne .Key "all")}}pill-warn{{end}}">{{.Count}}</span>
+  </a>
+{{end}}
+{{end}}
+
+{{define "duplicates_scan_status_inner"}}
+{{if .ScanRunning}}
+  Scanning library…
+{{else if .HasScanned}}
+  Last scan: {{.LastScanLabel}} · {{.TotalGroups}} {{if eq .TotalGroups 1}}group{{else}}groups{{end}}
+{{else}}
+  No duplicate scan run yet
+{{end}}
+{{end}}
+
+{{define "duplicates_groups_list"}}
+{{if not .Groups}}
+  <div class="empty-state">
+    {{if .ScanStatus.ScanRunning}}
+      Library duplicate scan is currently running. Results will appear automatically when finished.
+    {{else if not .ScanStatus.HasScanned}}
+      No retroactive duplicate scan has been run yet. Click <strong>Run Scan</strong> above to analyze your shelved library (strictly read-only).
+    {{else if or .Search (ne .ActiveTier "all")}}
+      No duplicate candidate groups match the current tier/search filter.
+    {{else}}
+      No duplicate candidate groups detected across your shelved library.
+    {{end}}
+  </div>
+{{else}}
+  <div class="dup-groups-list">
+    {{range .Groups}}
+    <section class="dup-group-card" data-dup-group="{{.ID}}">
+      <header class="dup-group-head">
+        <div class="dup-group-head-left">
+          <span class="badge {{.TierClass}}">{{.TierLabel}}</span>
+          <span class="dup-group-reason">{{.MatchReason}}</span>
+          <span class="badge {{.ConfidenceClass}}" title="Match confidence">{{.ConfidencePct}}%</span>
+          <span class="muted" style="font-size:11px;">{{.MemberCount}} copies</span>
+          {{if .RuntimeNote}}
+            <span class="badge {{.RuntimeClass}}">{{.RuntimeNote}}</span>
+          {{end}}
+        </div>
+        <div class="dup-group-head-right muted" style="font-size:11px;">
+          Group #{{.ID}}
+        </div>
+      </header>
+
+      <div class="dup-members-grid">
+        {{range .Members}}
+        <article class="dup-member-card {{if .IsRecommended}}is-recommended{{end}}" data-book-id="{{.ForgeID}}">
+          <div class="dup-member-top">
+            <div class="cover-box dup-cover-box">
+              {{if .HasCover}}
+                <img src="/api/books/{{.ForgeID}}/cover"
+                     alt="Cover"
+                     class="cover-img"
+                     loading="lazy"
+                     onerror="this.style.display='none'; this.nextElementSibling.style.display='flex';">
+                <div class="cover-placeholder" style="display:none;">No Cover</div>
+              {{else}}
+                <div class="cover-placeholder">No Cover</div>
+              {{end}}
+            </div>
+
+            <div class="dup-member-info">
+              <div class="dup-member-title-row">
+                <strong class="dup-member-title" title="{{.Title}}">{{.Title}}</strong>
+                {{if .IsRecommended}}
+                  <span class="badge badge-shelved" title="{{.RecommendReason}}">★ Recommended Keep</span>
+                {{end}}
+              </div>
+              <div class="dup-member-meta">
+                <span>{{if .Author}}{{.Author}}{{else}}<em>(no author)</em>{{end}}</span>
+                {{if .Narrator}}<span class="muted"> · Narrated by {{.Narrator}}</span>{{end}}
+                {{if .SeriesDisplay}}<span class="dup-series-tag"> · {{.SeriesDisplay}}</span>{{end}}
+              </div>
+              {{if and .IsRecommended .RecommendReason}}
+                <div class="dup-rec-reason">{{.RecommendReason}}</div>
+              {{end}}
+              <div class="dup-member-tech">
+                <span>{{.FormatCodec}}</span>
+                <span>·</span>
+                <strong>{{.AudioDisplay}}</strong>
+                <span>·</span>
+                <span>{{.ChapterDisplay}}</span>
+                <span>·</span>
+                <span>{{.DurationDisplay}}</span>
+                <span class="badge {{.DeltaClass}}" title="Duration delta relative to Recommended Keep">{{.DeltaDisplay}}</span>
+                <span>·</span>
+                <span>{{.SizeDisplay}}</span>
+                {{if .AudibleASIN}}
+                  <span>·</span>
+                  <span class="muted">{{.AudibleASIN}}</span>
+                {{end}}
+              </div>
+              <div class="dup-member-path" title="{{.RelativePath}}">
+                <span class="muted" title="{{.ForgeID}}">{{.ShortID}}</span>
+                <code>{{.RelativePath}}</code>
+              </div>
+            </div>
+          </div>
+
+          <div class="dup-member-actions">
+            <button type="button"
+                    class="btn btn-xs btn-play"
+                    title="Sample audio in mini-player"
+                    onclick="openPlayer('{{.ForgeID}}')">▶ Sample</button>
+            <button type="button"
+                    class="btn btn-xs"
+                    title="Inspect or edit book metadata"
+                    hx-get="/ui/books/{{.ForgeID}}/modal?tab=library&amp;mode=edit"
+                    hx-target="#modal-root"
+                    hx-swap="innerHTML">Inspect…</button>
+          </div>
+        </article>
+        {{end}}
+      </div>
+    </section>
+    {{end}}
+  </div>
+{{end}}
+{{end}}
+
+{{define "library_duplicates_view"}}
+<div class="toolbar">
+  <div class="toolbar-group">
+    {{template "library_lens_bar" .}}
+    <span class="toolbar-divider" aria-hidden="true"></span>
+    <form id="book-filter-form"
+          class="toolbar-group"
+          hx-get="/ui/library/duplicates/list"
+          hx-target="#duplicates-groups-container"
+          hx-trigger="input changed delay:200ms from:#book-search, forgePageChanged from:body"
+          onsubmit="return false;">
+      <input id="dup-tier" type="hidden" name="tier" value="{{.Duplicates.ActiveTier}}">
+      <input id="book-search" type="text" name="q" value="{{.Duplicates.Search}}" placeholder="Filter duplicate author, title, ASIN, path… (/)" style="width: 260px;">
+      <input id="book-page" type="hidden" name="page" value="{{.Pager.Page}}">
+    </form>
+  </div>
+
+  <div class="toolbar-group">
+    <div id="table-pager" class="pager-group">{{template "table_pager" .Pager}}</div>
+    <span id="duplicates-scan-status" class="muted" style="font-size:11px;">
+      {{template "duplicates_scan_status_inner" .Duplicates.ScanStatus}}
+    </span>
+    <button class="btn btn-primary"
+            type="button"
+            hx-post="/ui/library/duplicates/scan"
+            hx-target="#toast-area"
+            hx-swap="innerHTML"
+            title="Run read-only retroactive duplicate scan across all shelved library books">
+      Run Scan
+    </button>
+    {{template "keys_button"}}
+  </div>
+</div>
+
+<div id="duplicates-tier-chips" class="health-chips-bar">
+  {{template "duplicates_tier_chips_inner" .Duplicates.Chips}}
+</div>
+
+<div class="dup-groups-wrap"
+     hx-get="/ui/library/duplicates/list"
+     hx-include="#dup-tier,#book-search,#book-page"
+     hx-trigger="sse:book.updated, sse:job.completed, forgeBookSaved from:body, forgeBookDeleted from:body"
+     hx-target="#duplicates-groups-container">
+  <div id="duplicates-groups-container">
+    {{template "duplicates_groups_list" .Duplicates}}
+  </div>
+</div>
+{{end}}

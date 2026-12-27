@@ -319,6 +319,7 @@ type pageVM struct {
 	LibraryLens      string
 	LibraryLenses    []libraryLensItemVM
 	Health           *libraryHealthVM
+	Duplicates       *libraryDuplicatesVM
 	Pager            pagerVM
 	Books            []bookRowVM
 	ShownCount       int
@@ -439,6 +440,8 @@ func (s *Server) handleIncomingTableUI(w http.ResponseWriter, r *http.Request) {
 
 func normalizeLibraryLens(raw string) string {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "duplicates":
+		return "duplicates"
 	case "health":
 		return "health"
 	case "", "all":
@@ -458,6 +461,13 @@ func buildLibraryLenses(activeLens string) []libraryLensItemVM {
 			Active: activeLens == "all",
 		},
 		{
+			ID:     "duplicates",
+			Label:  "Duplicates",
+			Href:   "/library?lens=duplicates",
+			HXGet:  "/ui/library/lens?lens=duplicates",
+			Active: activeLens == "duplicates",
+		},
+		{
 			ID:     "health",
 			Label:  "Health",
 			Href:   "/library?lens=health",
@@ -471,6 +481,9 @@ func (s *Server) buildLibraryPageVM(r *http.Request) pageVM {
 	lens := normalizeLibraryLens(r.URL.Query().Get("lens"))
 	if lens == "health" {
 		return s.buildLibraryHealthPageVM(r)
+	}
+	if lens == "duplicates" {
+		return s.buildLibraryDuplicatesPageVM(r)
 	}
 	q := strings.TrimSpace(r.URL.Query().Get("q"))
 	field := normalizeSearchField(r.URL.Query().Get("field"))
