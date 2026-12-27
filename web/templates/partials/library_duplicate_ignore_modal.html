@@ -1,0 +1,93 @@
+{{define "library_duplicate_ignore_modal"}}
+<div class="modal-backdrop" onclick="if (event.target === this) forgeCloseModal()">
+  <div id="ignore-rationale-modal" class="modal-dialog modal-dialog-ignore" role="dialog" aria-modal="true" aria-labelledby="ignore-modal-title" data-ignore-group="{{.GroupID}}">
+    <div class="modal-header">
+      <div>
+        <h2 id="ignore-modal-title" class="modal-title">
+          {{if .IsAllGroup}}Mark All as Not Duplicates{{else}}Mark as Not Duplicates{{end}}
+        </h2>
+        <div class="muted" style="font-size:11px;">
+          Group #{{.GroupID}} · {{.TierLabel}} ({{.ConfidencePct}}%) · {{.PairCount}} {{if eq .PairCount 1}}pair{{else}}pairs{{end}} excluded from future scans
+        </div>
+      </div>
+      <div class="modal-header-actions">
+        <button type="button" class="btn btn-xs" onclick="forgeCloseModal()" title="Cancel (Esc)">✕</button>
+      </div>
+    </div>
+
+    <div id="ignore-modal-error"></div>
+
+    <div class="modal-body">
+      {{if .DramatizedWarning}}
+        <div style="margin-bottom:8px;">
+          <span class="badge badge-warn">{{.DramatizedWarning}}</span>
+        </div>
+      {{end}}
+
+      <div class="dup-ignore-summary">
+        {{if .TargetMember}}
+          <div class="muted" style="font-size:10px;margin-bottom:4px;">
+            Excluding <strong>{{.TargetMember.Title}}</strong> against the other {{.PairCount}} {{if eq .PairCount 1}}copy{{else}}copies{{end}} in this group:
+          </div>
+        {{end}}
+        {{range .Members}}
+          <div class="dup-ignore-summary-row">
+            <div class="dup-ignore-summary-title">
+              <strong>{{.Title}}</strong>
+              {{if .IsDramatized}}<span class="badge badge-pending">Dramatized / Full Cast</span>{{end}}
+            </div>
+            <div class="muted" style="font-size:10px;">
+              {{if .Author}}{{.Author}}{{else}}<em>(no author)</em>{{end}}{{if .Narrator}} · {{.Narrator}}{{end}}{{if .SeriesDisplay}} · {{.SeriesDisplay}}{{end}} · {{.FormatCodec}} · {{.DurationDisplay}}
+            </div>
+          </div>
+        {{end}}
+      </div>
+
+      <form id="dup-ignore-rationale-form"
+            data-save-form="true"
+            data-busy-hint="Saving rationale and updating duplicate list…"
+            hx-post="/ui/library/duplicates/groups/{{.GroupID}}/ignore"
+            hx-target="#modal-root"
+            hx-swap="innerHTML">
+        <input type="hidden" name="from_modal" value="true">
+        <input type="hidden" name="loser_id" value="{{.LoserID}}">
+        <input type="hidden" name="tier" value="{{.ActiveTier}}">
+        <input type="hidden" name="q" value="{{.Search}}">
+        <input type="hidden" name="page" value="{{.Page}}">
+        <input type="hidden" id="ignore-reason-category" name="reason_category" value="">
+
+        <div class="compare-col-title" style="margin-top:10px;">REASON (OPTIONAL — ONE-CLICK PRESET)</div>
+        <div class="reason-chips-row" role="group" aria-label="Not Duplicates reason presets">
+          {{range .Presets}}
+            <button type="button"
+                    class="reason-chip"
+                    data-reason="{{.Key}}"
+                    onclick="forgeSelectIgnoreReason(this, '{{.Key}}')">{{.Label}}</button>
+          {{end}}
+        </div>
+
+        <div class="form-field" style="margin-top:10px;">
+          <label for="ignore-reason-note">Why aren't these duplicates? <span class="muted">(optional)</span></label>
+          <input type="text"
+                 id="ignore-reason-note"
+                 name="reason_note"
+                 maxlength="1000"
+                 autocomplete="off"
+                 placeholder="Why aren't these duplicates? (Enter to save, Esc to cancel)">
+        </div>
+
+        <div class="modal-footer">
+          <div style="display:flex;align-items:center;gap:8px;">
+            <span class="muted" style="font-size:10px;">Chip, note, or blank quick-dismiss all allowed</span>
+            <span class="modal-saving-hint" aria-live="polite"></span>
+          </div>
+          <div style="display:flex;align-items:center;gap:6px;">
+            <button type="button" class="btn" onclick="forgeCloseModal()">Cancel</button>
+            <button type="submit" class="btn btn-primary" data-busy-label="Saving…">Mark Not Duplicates</button>
+          </div>
+        </div>
+      </form>
+    </div>
+  </div>
+</div>
+{{end}}

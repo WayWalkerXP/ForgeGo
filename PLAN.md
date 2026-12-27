@@ -150,6 +150,18 @@ Split into two sub-stages to tune matching accuracy before enabling file removal
 - **UI (`partials/library_duplicates.html`, `partials/library_duplicate_transplant_modal.html`, `partials/delete_confirm_modal.html`):**
   - Wired inline HTMX disposition buttons (`Move to Holding (Duplicates)`, `Pull Metadata/Cover…`, `Delete…`, `Set as Keep`, `Not Duplicates` / per-member `Not Duplicate`) and an `Ignored (N)` filter chip with `Un-ignore`, keeping `#mini-player` outside swapped regions.
 
+### Stage 4C: Fuzzy Matcher Guardrails + "Not Duplicates" Rationale Dialog & Dataset Capture
+- **Schema (`0013_ignored_pair_rationale.sql`):**
+  - Extends `duplicate_ignored_pairs` with `reason_category`, `reason_note`, and immutable `context_json`.
+- **Backend (`internal/pipeline/duplicates.go`, `internal/pipeline/duplicates_dispose.go`, `internal/api/handlers_duplicates.go`):**
+  - Explicit volume/book/part/trailing-sequel number veto across `series_index`, `title`, and `subtitle` (e.g., `Vol. 1` vs `Vol. 2`, `Part 1` vs `Part 2`, `Title 2` vs `Title 3`).
+  - Safer subtitle handling: preserves substantive subtitles when both books carry distinct subtitles (preventing light novel sub-series / spin-off collapses), falling back to colon-prefix only for unsubtitled/generic-noise standalone copies.
+  - Transitive hub protection: prunes ambiguous unnumbered/unsubtitled hub edges and enforces full pairwise cluster compatibility during group formation.
+  - Dramatized / Full-Cast edition detection (`dramatized`, `GraphicAudio`, `full cast`, `Soundbooth Theater`, `radio drama`) surfacing a `DRAMATIZED / FULL CAST VS STANDARD` warning badge on mixed groups.
+  - Immutable `context_json` decision snapshot capture when marking pairs/groups as Not Duplicates, plus `GET /api/duplicates/ignored/export` (`?format=jsonl` default or `?format=json`).
+- **UI (`partials/library_duplicate_ignore_modal.html`, `partials/library_duplicates.html`):**
+  - Compact rationale modal with 7 one-click preset chips, optional free-text note (`Enter` to save / `Esc` to cancel / blank quick-dismiss allowed), rationale display in `Ignored (N)`, and `Export JSONL` download.
+
 ### Stage 4 Test Gate
 - **4A Gate:** Unit tests for tiered matching, duration delta weighting, recommendation scoring, and ignore-pair exclusion. Run scan across the full live catalog and tune fuzzy thresholds until false positives are minimal.
 - **4B Gate:** Integration + manual verification of Archive, Delete, Metadata Transplant, and Keep Both on known duplicates; re-run `library_sync` and duplicate scan to confirm resolved and ignored pairs stay cleanly resolved.
@@ -182,7 +194,7 @@ Build series-first browsing and instant internal gap detection using only local 
 
 Detect unowned sequels and newly released entries beyond what you already own.
 
-- **Schema (`0013_series_tracking.sql`):**
+- **Schema (`0014_series_tracking.sql`):**
   - `series_watch(series_key PRIMARY KEY, series_name, author_hint, audible_series_id, watched, last_checked_at, last_error)`
   - `series_catalog_entries(series_key, asin, title, sequence_raw, sequence_num, is_novella, is_omnibus, release_date, narrator, fetched_at)`
   - `series_ignored_entries(series_key, entry_key, reason, created_at)`

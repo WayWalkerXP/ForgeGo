@@ -698,6 +698,29 @@
     window.forgeNormalizeTriggerPreview();
   };
 
+  // --- Stage 4C: "Not Duplicates" Rationale Preset Chip Selection ---
+  window.forgeSelectIgnoreReason = function (btn, key) {
+    if (!btn) return;
+    const modal = btn.closest(".modal-dialog") || document;
+    const hidden = modal.querySelector("#ignore-reason-category");
+    const noteInput = modal.querySelector("#ignore-reason-note");
+    const wasActive = btn.classList.contains("active");
+
+    modal.querySelectorAll(".reason-chip").forEach(function (chip) {
+      chip.classList.remove("active");
+    });
+
+    if (wasActive) {
+      if (hidden) hidden.value = "";
+    } else {
+      btn.classList.add("active");
+      if (hidden) hidden.value = key || "";
+    }
+    if (noteInput) {
+      noteInput.focus();
+    }
+  };
+
   window.forgeOpenKeysModal = function () {
     if (modalBusy) return;
     const modalRoot = document.getElementById("modal-root");
@@ -938,6 +961,13 @@
 
   document.body.addEventListener("htmx:afterSwap", function (e) {
     const target = e.detail && e.detail.target;
+    if (target && target.id === "modal-root") {
+      const noteInput = target.querySelector("#ignore-reason-note");
+      if (noteInput) {
+        noteInput.focus();
+      }
+      return;
+    }
     if (target && target.id === "delete-modal-root") {
       const cancelBtn = target.querySelector("#btn-cancel-delete");
       if (cancelBtn) {

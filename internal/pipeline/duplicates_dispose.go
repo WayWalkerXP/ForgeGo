@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/waywalkerxp/forgego/internal/identity"
 	"github.com/waywalkerxp/forgego/internal/media"
@@ -727,6 +728,13 @@ func (p *Pipeline) TransplantDuplicateAndDispose(ctx context.Context, req Transp
 // IgnoreDuplicateGroup marks every pair of members in groupID as not duplicates
 // in duplicate_ignored_pairs and dismisses the group immediately.
 func (p *Pipeline) IgnoreDuplicateGroup(ctx context.Context, groupID int64) (int, error) {
+	return p.IgnoreDuplicateGroupWithRationale(ctx, groupID, "", "")
+}
+
+// IgnoreDuplicateGroupWithRationale marks every pair of members in groupID as not
+// duplicates, recording optional rationale (reason_category, reason_note) and an
+// immutable scanner context_json snapshot per pair, then dismisses the group.
+func (p *Pipeline) IgnoreDuplicateGroupWithRationale(ctx context.Context, groupID int64, reasonCategory, reasonNote string) (int, error) {
 	group, err := p.store.GetDuplicateGroup(ctx, groupID)
 	if err != nil {
 		return 0, err
@@ -734,7 +742,16 @@ func (p *Pipeline) IgnoreDuplicateGroup(ctx context.Context, groupID int64) (int
 	added := 0
 	for i := 0; i < len(group.Members); i++ {
 		for j := i + 1; j < len(group.Members); j++ {
-			if err := p.store.AddIgnoredDuplicatePair(ctx, group.Members[i].Book.ForgeID, group.Members[j].Book.ForgeID); err != nil {
+			bA := group.Members[i].Book
+			bB := group.Members[j].Book
+			ctxJSON := buildIgnoredPairContextJSON(&group, bA, bB)
+			if err := p.store.AddIgnoredDuplicatePairWithRationale(ctx, store.IgnoredDuplicatePairInput{
+				BookIDA:        bA.ForgeID,
+				BookIDB:        bB.ForgeID,
+				ReasonCategory: reasonCategory,
+				ReasonNote:     reasonNote,
+				ContextJSON:    ctxJSON,
+			}); err != nil {
 				return added, err
 			}
 			added++
@@ -750,6 +767,12 @@ func (p *Pipeline) IgnoreDuplicateGroup(ctx context.Context, groupID int64) (int
 // and reconciles groupID (dismissing it if fewer than 2 members remain, or keeping
 // the remaining >= 2 members cleanly re-scored).
 func (p *Pipeline) IgnoreDuplicateMember(ctx context.Context, groupID int64, memberID string) (int, error) {
+	return p.IgnoreDuplicateMemberWithRationale(ctx, groupID, memberID, "", "")
+}
+
+// IgnoreDuplicateMemberWithRationale ignores memberID against every other member of
+// groupID with optional rationale and immutable context_json snapshot capture.
+func (p *Pipeline) IgnoreDuplicateMemberWithRationale(ctx context.Context, groupID int64, memberID, reasonCategory, reasonNote string) (int, error) {
 	memberID = strings.TrimSpace(memberID)
 	if memberID == "" {
 		return 0, fmt.Errorf("%w: member_id is required", store.ErrInvalidInput)
@@ -759,20 +782,34 @@ func (p *Pipeline) IgnoreDuplicateMember(ctx context.Context, groupID int64, mem
 		return 0, err
 	}
 
-	found := false
+	var targetBook *store.Book
+	for i := range group.Members {
+		if group.Members[i].Book.ForgeID == memberID {
+			b := group.Members[i].Book
+			targetBook = &b
+			break
+		}
+	}
+	if targetBook == nil {
+		return 0, fmt.Errorf("%w: book %q is not a member of group %d", store.ErrNotFound, memberID, groupID)
+	}
+
 	added := 0
 	for _, m := range group.Members {
 		if m.Book.ForgeID == memberID {
-			found = true
 			continue
 		}
-		if err := p.store.AddIgnoredDuplicatePair(ctx, memberID, m.Book.ForgeID); err != nil {
+		ctxJSON := buildIgnoredPairContextJSON(&group, *targetBook, m.Book)
+		if err := p.store.AddIgnoredDuplicatePairWithRationale(ctx, store.IgnoredDuplicatePairInput{
+			BookIDA:        memberID,
+			BookIDB:        m.Book.ForgeID,
+			ReasonCategory: reasonCategory,
+			ReasonNote:     reasonNote,
+			ContextJSON:    ctxJSON,
+		}); err != nil {
 			return added, err
 		}
 		added++
-	}
-	if !found {
-		return 0, fmt.Errorf("%w: book %q is not a member of group %d", store.ErrNotFound, memberID, groupID)
 	}
 	if err := p.reconcileDuplicateGroup(ctx, groupID, store.DupGroupDismissed); err != nil {
 		return added, err
@@ -783,7 +820,40 @@ func (p *Pipeline) IgnoreDuplicateMember(ctx context.Context, groupID int64, mem
 // IgnoreDuplicatePairDirect records one canonical pair (idA < idB) in
 // duplicate_ignored_pairs and reconciles groupID (or any open group containing both).
 func (p *Pipeline) IgnoreDuplicatePairDirect(ctx context.Context, groupID int64, idA, idB string) error {
-	if err := p.store.AddIgnoredDuplicatePair(ctx, idA, idB); err != nil {
+	return p.IgnoreDuplicatePairWithRationale(ctx, groupID, idA, idB, "", "")
+}
+
+// IgnoreDuplicatePairWithRationale records one canonical pair (idA < idB) with
+// optional rationale and immutable scanner context_json snapshot capture.
+func (p *Pipeline) IgnoreDuplicatePairWithRationale(ctx context.Context, groupID int64, idA, idB, reasonCategory, reasonNote string) error {
+	var grpPtr *store.DuplicateGroup
+	if groupID > 0 {
+		if g, err := p.store.GetDuplicateGroup(ctx, groupID); err == nil {
+			grpPtr = &g
+		}
+	}
+
+	var ctxJSON string
+	bookA, errA := p.store.GetBook(ctx, strings.TrimSpace(idA))
+	bookB, errB := p.store.GetBook(ctx, strings.TrimSpace(idB))
+	if errA == nil && errB == nil {
+		if grpPtr == nil {
+			if sharedID := p.findSharedOpenGroup(ctx, bookA.ForgeID, bookB.ForgeID); sharedID > 0 {
+				if g, err := p.store.GetDuplicateGroup(ctx, sharedID); err == nil {
+					grpPtr = &g
+				}
+			}
+		}
+		ctxJSON = buildIgnoredPairContextJSON(grpPtr, bookA, bookB)
+	}
+
+	if err := p.store.AddIgnoredDuplicatePairWithRationale(ctx, store.IgnoredDuplicatePairInput{
+		BookIDA:        idA,
+		BookIDB:        idB,
+		ReasonCategory: reasonCategory,
+		ReasonNote:     reasonNote,
+		ContextJSON:    ctxJSON,
+	}); err != nil {
 		return err
 	}
 	if groupID > 0 {
@@ -801,6 +871,102 @@ func (p *Pipeline) IgnoreDuplicatePairDirect(ctx context.Context, groupID int64,
 		}
 	}
 	return nil
+}
+
+func (p *Pipeline) findSharedOpenGroup(ctx context.Context, idA, idB string) int64 {
+	gA, _ := p.store.FindOpenDuplicateGroupIDsForBook(ctx, idA)
+	gB, _ := p.store.FindOpenDuplicateGroupIDsForBook(ctx, idB)
+	setB := make(map[int64]struct{}, len(gB))
+	for _, id := range gB {
+		setB[id] = struct{}{}
+	}
+	for _, id := range gA {
+		if _, ok := setB[id]; ok {
+			return id
+		}
+	}
+	return 0
+}
+
+func snapshotBookForIgnoredPair(b store.Book) store.IgnoredPairBookSnapshot {
+	return store.IgnoredPairBookSnapshot{
+		ForgeID:        b.ForgeID,
+		Title:          b.Title,
+		Subtitle:       b.Subtitle,
+		Author:         b.Author,
+		Narrator:       b.Narrator,
+		Series:         b.Series,
+		SeriesSequence: b.SeriesIndex,
+		AudibleASIN:    b.AudibleASIN,
+		Format:         b.Format,
+		BitrateKbps:    b.BitrateKbps,
+		Channels:       b.Channels,
+		DurationSec:    b.DurationSec,
+		FileSize:       b.FileSize,
+		FilePath:       b.RelativePath,
+		IsDramatized:   IsDramatizedEdition(b),
+	}
+}
+
+func buildIgnoredPairContextJSON(group *store.DuplicateGroup, bA, bB store.Book) string {
+	// Order canonically (book_a.forge_id < book_b.forge_id) to match book_id_a, book_id_b.
+	if bA.ForgeID > bB.ForgeID {
+		bA, bB = bB, bA
+	}
+
+	var (
+		groupID     int64
+		tier        store.DuplicateMatchTier
+		matchReason string
+		confidence  float64
+	)
+	if group != nil {
+		groupID = group.ID
+		tier = group.MatchTier
+		matchReason = group.MatchReason
+		confidence = group.Confidence
+	} else {
+		idxA := buildDupBookIndex(0, bA)
+		idxB := buildDupBookIndex(1, bB)
+		switch {
+		case idxA.fingerprint != "" && idxA.fingerprint == idxB.fingerprint:
+			tier = store.DupTierExactFingerprint
+			confidence = 1.0
+			matchReason = "Identical Audio Fingerprint"
+		case idxA.asinUpper != "" && idxA.asinUpper == idxB.asinUpper:
+			tier = store.DupTierExactASIN
+			confidence = 0.99
+			matchReason = fmt.Sprintf("Matching ASIN %s", idxA.asinUpper)
+		case idxA.authorNorm != "" && idxA.authorNorm == idxB.authorNorm && idxA.exactTitle != "" && idxA.exactTitle == idxB.exactTitle:
+			tier = store.DupTierExactAuthorTitle
+			confidence = 0.96
+			matchReason = "Exact Author + Title"
+		default:
+			tier = store.DupTierFuzzy
+			if c, r, ok := matchFuzzyPair(idxA, idxB); ok {
+				confidence = round2(c)
+				matchReason = r
+			}
+		}
+	}
+
+	deltaPct := 0.0
+	if bA.DurationSec > 0 && bB.DurationSec > 0 {
+		deltaPct = round2(((bB.DurationSec - bA.DurationSec) / bA.DurationSec) * 100.0)
+	}
+
+	snap := store.IgnoredPairContextSnapshot{
+		GroupID:          groupID,
+		MatchTier:        tier,
+		MatchReason:      matchReason,
+		Confidence:       confidence,
+		DurationDeltaPct: deltaPct,
+		DramatizedMix:    HasMixedDramatizedAndStandard([]store.Book{bA, bB}),
+		CapturedAt:       time.Now().UTC().Format(time.RFC3339),
+		BookA:            snapshotBookForIgnoredPair(bA),
+		BookB:            snapshotBookForIgnoredPair(bB),
+	}
+	return mustJSON(snap)
 }
 
 // UnignoreDuplicatePair removes (idA, idB) from duplicate_ignored_pairs so future

@@ -56,13 +56,47 @@ type DuplicateScanSummary struct {
 }
 
 var (
-	dupEditionParenRe = regexp.MustCompile(`(?i)[\(\[]\s*(unabridged|abridged|dramatized(?:\s+adaptation)?|graphicaudio|full[\s-]*cast|audiobook|audio\s*book|retail|m4b|mp3|narrated\s+by[^\)\]]*|book\s+\d+(?:\.\d+)?(?:\s+of\s+\d+)?|vol(?:ume)?\.?\s*\d+(?:\.\d+)?|part\s+\d+(?:\.\d+)?|#\d+(?:\.\d+)?)\s*[\)\]]`)
-	dupEditionTailRe  = regexp.MustCompile(`(?i)(?:[\s,\-–—:]+(?:unabridged|abridged|dramatized\s+adaptation|graphicaudio|audiobook))+\s*$`)
-	dupLeadingBookRe  = regexp.MustCompile(`(?i)^(?:book|vol(?:ume)?\.?|part|#)\s*(\d+(?:\.\d+)?)\s*[:\-–—,]+\s*(.+)$`)
-	dupVolumeTokenRe  = regexp.MustCompile(`(?i)(?:\b(?:book|vol(?:ume)?\.?|part)\s*|#)(\d+(?:\.\d+)?)\b`)
-	dupTrailingVolRe  = regexp.MustCompile(`(?i)[\s,:\-–—]+(?:(?:book|vol(?:ume)?\.?|part)\s*\d+(?:\.\d+)?|#\d+(?:\.\d+)?)\s*$`)
+	dupDramatizedRe   = regexp.MustCompile(`(?i)\b(?:dramati[sz]ed|graphic\s*audio|full[\s-]*cast|soundbooth\s*theat(?:er|re)|radio\s*drama|audio\s*drama)\b`)
+	dupEditionParenRe = regexp.MustCompile(`(?i)[\(\[]\s*(?:unabridged|abridged|(?:a\s+)?dramati[sz]ed(?:\s+adaptation|\s+edition)?|graphic\s*audio|full[\s-]*cast(?:\s+production|\s+edition|\s+audio)?|soundbooth\s*theat(?:er|re)|radio\s*drama|audio\s*drama|audiobook|audio\s*book|retail|m4b|mp3|narrated\s+by[^\)\]]*|read\s+by[^\)\]]*|books?\s+\d+(?:\.\d+)?(?:\s*[-–—]\s*\d+(?:\.\d+)?)?(?:\s+of\s+\d+)?|vol(?:ume)?\.?\s*\d+(?:\.\d+)?(?:\s*[-–—]\s*\d+(?:\.\d+)?)?(?:\s+of\s+\d+)?|parts?\s+\d+(?:\.\d+)?(?:\s*[-–—]\s*\d+(?:\.\d+)?)?(?:\s+of\s+\d+)?|pt\.?\s*\d+(?:\.\d+)?(?:\s+of\s+\d+)?|#\d+(?:\.\d+)?(?:\s*[-–—]\s*\d+(?:\.\d+)?)?)\s*[\)\]]`)
+	dupEditionTailRe  = regexp.MustCompile(`(?i)(?:[\s,\-–—:]+(?:unabridged|abridged|(?:a\s+)?dramati[sz]ed(?:\s+adaptation|\s+edition)?|graphic\s*audio|full[\s-]*cast(?:\s+production|\s+edition|\s+audio)?|soundbooth\s*theat(?:er|re)|radio\s*drama|audio\s*drama|audiobook|audio\s*book))+\s*$`)
+	dupLeadingBookRe  = regexp.MustCompile(`(?i)^(?:books?|bk\.?|vol(?:ume)?\.?|parts?|pt\.?|#)\s*(\d+(?:\.\d+)?(?:\s*[-–—]\s*\d+(?:\.\d+)?)?)\s*[:\-–—,]+\s*(.+)$`)
+	dupVolumeTokenRe  = regexp.MustCompile(`(?i)(?:\b(?:books?|bk\.?|vol(?:ume)?\.?)\s+|#)(\d+(?:\.\d+)?(?:\s*[-–—]\s*\d+(?:\.\d+)?)?|\b(?:one|two|three|four|five|six|seven|eight|nine|ten|xx|xix|xviii|xvii|xvi|xv|xiv|xiii|xii|xi|x|ix|viii|vii|vi|v|iv|iii|ii|i)\b)`)
+	dupPartTokenRe    = regexp.MustCompile(`(?i)\b(?:parts?|pt\.?)\s+(\d+(?:\.\d+)?(?:\s*[-–—]\s*\d+(?:\.\d+)?)?|(?:one|two|three|four|five|six|seven|eight|nine|ten|x|ix|viii|vii|vi|v|iv|iii|ii|i)\b)`)
+	dupTrailingVolRe  = regexp.MustCompile(`(?i)[\s,:\-–—]+(?:(?:books?|bk\.?|vol(?:ume)?\.?|parts?|pt\.?)\s*(?:\d+(?:\.\d+)?(?:\s*[-–—]\s*\d+(?:\.\d+)?)?|(?:one|two|three|four|five|six|seven|eight|nine|ten|xx|xix|xviii|xvii|xvi|xv|xiv|xiii|xii|xi|x|ix|viii|vii|vi|v|iv|iii|ii|i)\b)(?:\s+of\s+\d+)?|#\d+(?:\.\d+)?(?:\s*[-–—]\s*\d+(?:\.\d+)?)?)\s*$`)
+	dupTrailingNumRe  = regexp.MustCompile(`\s+(\d{1,3})\s*$`)
+	dupGenericSubRe   = regexp.MustCompile(`(?i)\b(?:a\s+novel|a\s+novella|a\s+memoir|a\s+thriller|a\s+mystery|a\s+romance|a\s+biography|an\s+autobiography|short\s+stories|stories|unabridged|abridged|(?:a\s+)?dramati[sz]ed(?:\s+adaptation|\s+edition)?|graphic\s*audio|full[\s-]*cast(?:\s+production|\s+edition|\s+audio)?|soundbooth\s*theat(?:er|re)|radio\s*drama|audio\s*drama|audiobook|audio\s*book|special\s+edition|anniversary\s+edition|complete\s+edition|collector'?s?\s+edition|illustrated\s+edition|definitive\s+edition|original\s+recording)\b`)
+	dupSubVolStripRe  = regexp.MustCompile(`(?i)(?:\b(?:books?|bk\.?|vol(?:ume)?\.?|parts?|pt\.?)\s*(?:\d+(?:\.\d+)?(?:\s*[-–—]\s*\d+(?:\.\d+)?)?|(?:one|two|three|four|five|six|seven|eight|nine|ten|xx|xix|xviii|xvii|xvi|xv|xiv|xiii|xii|xi|x|ix|viii|vii|vi|v|iv|iii|ii|i)\b)(?:\s+of\s+\d+)?|#\d+(?:\.\d+)?(?:\s*[-–—]\s*\d+(?:\.\d+)?)?|\bof\s+\d+\b)`)
+	dupSeriesSeqOfRe  = regexp.MustCompile(`(?i)^(\d+(?:\.\d+)?(?:\s*[-–—]\s*\d+(?:\.\d+)?)?)\s+of\s+\d+$`)
 	dupAuthorSplitRe  = regexp.MustCompile(`(?i)\s*(?:,|;|&|\band\b|\bwith\b)\s*`)
 )
+
+// IsDramatizedEdition reports whether book metadata contains dramatized, full-cast,
+// GraphicAudio, Soundbooth Theater, or radio/audio drama markers.
+func IsDramatizedEdition(b store.Book) bool {
+	for _, field := range []string{b.Title, b.Subtitle, b.Narrator, b.ShelfSuffix} {
+		if strings.TrimSpace(field) != "" && dupDramatizedRe.MatchString(field) {
+			return true
+		}
+	}
+	return false
+}
+
+// HasMixedDramatizedAndStandard reports whether books mixes at least one dramatized/full-cast
+// edition with at least one standard narration copy.
+func HasMixedDramatizedAndStandard(books []store.Book) bool {
+	hasDram, hasStd := false, false
+	for _, b := range books {
+		if IsDramatizedEdition(b) {
+			hasDram = true
+		} else {
+			hasStd = true
+		}
+		if hasDram && hasStd {
+			return true
+		}
+	}
+	return false
+}
 
 type dupBookIndex struct {
 	idx           int
@@ -70,13 +104,19 @@ type dupBookIndex struct {
 	authorNorm    string
 	authorParts   []string
 	exactTitle    string
-	fuzzyTitle    string
+	fuzzyTitle    string // base title stem (left of colon / subtitle)
+	subStem       string // substantive normalized subtitle (empty if none/generic noise)
+	fullStem      string // baseStem + " " + subStem (or baseStem if subStem == "")
+	subColonDepth int    // number of substantive colon-separated subtitle levels
 	titleTokens   []string
-	titleVol      string
+	titleVol      string // explicit Vol/Volume/Book/# number from title/subtitle
+	partNum       string // explicit Part/Pt number from title/subtitle/series_index
+	trailingNum   string // standalone trailing book number (< 1000) in title
 	seriesNorm    string
 	seriesSeqNorm string
 	asinUpper     string
 	fingerprint   string
+	isDramatized  bool
 }
 
 type dupCandidateEdge struct {
@@ -222,7 +262,7 @@ func (p *Pipeline) ScanLibraryDuplicates(ctx context.Context, onProgress func(pc
 		for a := 0; a < len(idxs); a++ {
 			for b := a + 1; b < len(idxs); b++ {
 				ia, ib := idxs[a], idxs[b]
-				if hasConflictingSeriesVolume(indexed[ia], indexed[ib]) {
+				if hasConflictingSeriesVolume(indexed[ia], indexed[ib]) || hasConflictingSubtitles(indexed[ia], indexed[ib]) {
 					continue
 				}
 				conf := 0.96
@@ -248,8 +288,11 @@ func (p *Pipeline) ScanLibraryDuplicates(ctx context.Context, onProgress func(pc
 		if len([]rune(it.fuzzyTitle)) < DupMinStrippedTitleRunes {
 			continue
 		}
-		// Block by exact stripped fuzzy title stem (catches author spelling variants).
+		// Block by exact stripped base title stem (catches author spelling variants).
 		blocks["t:"+it.fuzzyTitle] = append(blocks["t:"+it.fuzzyTitle], i)
+		if it.fullStem != "" && it.fullStem != it.fuzzyTitle {
+			blocks["tf:"+it.fullStem] = append(blocks["tf:"+it.fullStem], i)
+		}
 
 		// Block by author surname/significant tokens (>= 3 runes) to compare only same/similar authors.
 		seenTok := make(map[string]struct{}, 4)
@@ -321,7 +364,53 @@ func (p *Pipeline) ScanLibraryDuplicates(ctx context.Context, onProgress func(pc
 		return summary, err
 	}
 
-	// --- Ignored-Pair-Safe Transitive Clustering ---
+	// --- Ambiguous Fuzzy Hub Pruning (Transitive Hub Protection) ---
+	// If a bare/unnumbered book fuzzy-matches two or more neighbors that conflict
+	// with each other on explicit volume/part or substantive subtitle, prune the
+	// ambiguous missing-info fallback edges from that hub so it cannot glue or
+	// arbitrarily attach to one sibling in a multi-volume franchise.
+	fuzzyAdj := make(map[int][]int)
+	for _, e := range bestEdges {
+		if e.tier == store.DupTierFuzzy {
+			fuzzyAdj[e.aIdx] = append(fuzzyAdj[e.aIdx], e.bIdx)
+			fuzzyAdj[e.bIdx] = append(fuzzyAdj[e.bIdx], e.aIdx)
+		}
+	}
+	for u, nbrs := range fuzzyAdj {
+		if len(nbrs) < 2 {
+			continue
+		}
+		hasConflictingNeighbors := false
+		for i := 0; i < len(nbrs) && !hasConflictingNeighbors; i++ {
+			for j := i + 1; j < len(nbrs); j++ {
+				if hasConflictingSeriesVolume(indexed[nbrs[i]], indexed[nbrs[j]]) ||
+					hasConflictingSubtitles(indexed[nbrs[i]], indexed[nbrs[j]]) {
+					hasConflictingNeighbors = true
+					break
+				}
+			}
+		}
+		if !hasConflictingNeighbors {
+			continue
+		}
+		uIdx := indexed[u]
+		uHasVol := hasExplicitSequence(uIdx)
+		for _, v := range nbrs {
+			vIdx := indexed[v]
+			// Prune fallback edges where u lacked a volume or subtitle that v carried.
+			if (!uHasVol && hasExplicitSequence(vIdx)) || (uIdx.subStem == "" && vIdx.subStem != "") {
+				a, b := u, v
+				if a > b {
+					a, b = b, a
+				}
+				if edge, ok := bestEdges[[2]int{a, b}]; ok && edge.tier == store.DupTierFuzzy {
+					delete(bestEdges, [2]int{a, b})
+				}
+			}
+		}
+	}
+
+	// --- Compatibility-Safe Transitive Clustering ---
 	report(85, "Clustering matches and scoring Recommended Keep")
 	edges := make([]dupCandidateEdge, 0, len(bestEdges))
 	for _, e := range bestEdges {
@@ -349,6 +438,14 @@ func (p *Pipeline) ScanLibraryDuplicates(ctx context.Context, onProgress func(pc
 		clusters[i] = []int{i}
 	}
 
+	isDeterministicLink := func(i, j int) bool {
+		if i > j {
+			i, j = j, i
+		}
+		e, ok := bestEdges[[2]int{i, j}]
+		return ok && (e.tier == store.DupTierExactFingerprint || e.tier == store.DupTierExactASIN)
+	}
+
 	for _, e := range edges {
 		ca, cb := clusterOf[e.aIdx], clusterOf[e.bIdx]
 		if ca == cb {
@@ -357,20 +454,38 @@ func (p *Pipeline) ScanLibraryDuplicates(ctx context.Context, onProgress func(pc
 		membersA := clusters[ca]
 		membersB := clusters[cb]
 
-		// Never merge two clusters if any cross-pair is explicitly ignored.
-		conflictIgnored := false
+		// Enforce pairwise compatibility across every cross-pair (membersA x membersB):
+		// never merge across ignored pairs, conflicting explicit volume/part numbers,
+		// conflicting substantive subtitles, or wildly incompatible titles unless a
+		// deterministic Tier 1 fingerprint/ASIN edge links those specific copies.
+		conflict := false
 		for _, ma := range membersA {
 			for _, mb := range membersB {
 				if isIgnored(ma, mb) {
-					conflictIgnored = true
+					conflict = true
 					break
 				}
+				if isDeterministicLink(ma, mb) {
+					continue
+				}
+				if hasConflictingSeriesVolume(indexed[ma], indexed[mb]) ||
+					hasConflictingSubtitles(indexed[ma], indexed[mb]) {
+					conflict = true
+					break
+				}
+				if e.tier == store.DupTierFuzzy {
+					if combinedStringSimilarity(indexed[ma].fuzzyTitle, indexed[mb].fuzzyTitle) < DupFuzzyTitleMinSimilarity ||
+						authorPairSimilarity(indexed[ma], indexed[mb]) < DupFuzzyAuthorMinSimilarity {
+						conflict = true
+						break
+					}
+				}
 			}
-			if conflictIgnored {
+			if conflict {
 				break
 			}
 		}
-		if conflictIgnored {
+		if conflict {
 			continue
 		}
 
@@ -411,8 +526,10 @@ func (p *Pipeline) ScanLibraryDuplicates(ctx context.Context, onProgress func(pc
 			score int
 		}
 		scored := make([]scoredMember, len(memberIdxs))
+		groupBooks := make([]store.Book, len(memberIdxs))
 		for k, idx := range memberIdxs {
 			b := indexed[idx].book
+			groupBooks[k] = b
 			scored[k] = scoredMember{
 				book:  b,
 				score: ScoreBookForKeep(b),
@@ -427,6 +544,11 @@ func (p *Pipeline) ScanLibraryDuplicates(ctx context.Context, onProgress func(pc
 			}
 			return scored[i].book.ForgeID < scored[j].book.ForgeID
 		})
+
+		matchReason := primaryEdge.reason
+		if HasMixedDramatizedAndStandard(groupBooks) && !strings.Contains(strings.ToLower(matchReason), "dramatized") {
+			matchReason += " · Dramatized vs. Standard"
+		}
 
 		winner := scored[0].book
 		runners := make([]store.Book, 0, len(scored)-1)
@@ -450,7 +572,7 @@ func (p *Pipeline) ScanLibraryDuplicates(ctx context.Context, onProgress func(pc
 
 		groupInputs = append(groupInputs, store.DuplicateGroupInput{
 			MatchTier:         primaryEdge.tier,
-			MatchReason:       primaryEdge.reason,
+			MatchReason:       matchReason,
 			Confidence:        primaryEdge.confidence,
 			RecommendedBookID: winner.ForgeID,
 			RecommendReason:   recReason,
@@ -487,23 +609,52 @@ func (p *Pipeline) ScanLibraryDuplicates(ctx context.Context, onProgress func(pc
 	return summary, nil
 }
 
+type parsedDupTitle struct {
+	baseStem      string
+	subStem       string
+	fullStem      string
+	subColonDepth int
+	volNum        string
+	partNum       string
+	trailingNum   string
+}
+
 // FuzzyTitleStem strips edition suffixes, leading series/book prefixes, subtitles,
 // punctuation, and leading articles for Tier 2 fuzzy duplicate matching, while also
 // returning any explicit volume/book number detected in the raw title.
 func FuzzyTitleStem(rawTitle, rawSeries string) (stem string, titleVol string) {
+	parsed := parseDupTitle(rawTitle, "", rawSeries)
+	vol := parsed.volNum
+	if vol == "" {
+		vol = parsed.partNum
+	}
+	return parsed.baseStem, vol
+}
+
+func parseDupTitle(rawTitle, rawSubtitle, rawSeries string) parsedDupTitle {
+	var out parsedDupTitle
 	s := strings.TrimSpace(rawTitle)
+	subField := strings.TrimSpace(rawSubtitle)
 	if s == "" {
-		return "", ""
+		return out
 	}
 
-	// 1. Capture explicit volume/book number before stripping so "Book 1" and "Book 2" never collide.
-	if m := dupVolumeTokenRe.FindStringSubmatch(s); len(m) >= 2 {
-		titleVol = normalizeVolumeNumber(m[1])
+	// 1. Capture explicit Volume/Book/# and Part numbers from BOTH title and subtitle before stripping.
+	combinedText := s
+	if subField != "" {
+		combinedText = s + " " + subField
+	}
+	if m := dupVolumeTokenRe.FindStringSubmatch(combinedText); len(m) >= 2 {
+		out.volNum = normalizeVolumeNumber(m[1])
+	}
+	if m := dupPartTokenRe.FindStringSubmatch(combinedText); len(m) >= 2 {
+		out.partNum = normalizeVolumeNumber(m[1])
 	}
 
 	// 2. Strip parenthetical/bracketed and trailing edition/format markers.
 	s = dupEditionParenRe.ReplaceAllString(s, " ")
 	s = dupEditionTailRe.ReplaceAllString(s, "")
+	s = strings.TrimSpace(s)
 
 	// 3. Strip leading "<Series>[, Book N / #N]: <Title>" prefix when series is known.
 	seriesClean := normalizeBasicTitle(rawSeries)
@@ -515,37 +666,101 @@ func FuzzyTitleStem(rawTitle, rawSeries string) (stem string, titleVol string) {
 
 	// 4. Strip leading "Book N: <Title>" / "#N - <Title>" prefix.
 	if m := dupLeadingBookRe.FindStringSubmatch(strings.TrimSpace(s)); len(m) >= 3 {
-		if titleVol == "" {
-			titleVol = normalizeVolumeNumber(m[1])
+		if out.volNum == "" && !strings.HasPrefix(strings.ToLower(strings.TrimSpace(s)), "part") && !strings.HasPrefix(strings.ToLower(strings.TrimSpace(s)), "pt") {
+			out.volNum = normalizeVolumeNumber(m[1])
 		}
 		if len([]rune(normalizeBasicTitle(m[2]))) >= DupMinStrippedTitleRunes {
-			s = m[2]
+			s = strings.TrimSpace(m[2])
 		}
 	}
 
-	// 5. Strip subtitle after ":" or " - " / " — " if the base title before it is substantial.
+	// 5. Split base title vs subtitle on the first separator without blindly discarding
+	// substantive subtitles (needed for light novels, spin-offs, and multi-subseries titles).
+	basePart := s
+	inlineSub := ""
 	for _, sep := range []string{":", " — ", " – ", " - "} {
-		if left, _, found := strings.Cut(s, sep); found {
+		if left, right, found := strings.Cut(s, sep); found {
 			leftClean := normalizeBasicTitle(dupTrailingVolRe.ReplaceAllString(left, ""))
 			if len([]rune(leftClean)) >= DupMinStrippedTitleRunes {
-				s = left
+				basePart = strings.TrimSpace(left)
+				inlineSub = strings.TrimSpace(right)
 				break
 			}
 		}
 	}
 
-	// 6. Strip trailing ", Book N" / "#N" suffix.
-	s = dupTrailingVolRe.ReplaceAllString(s, "")
-
-	// 7. Normalize punctuation/case/whitespace and strip leading English articles.
-	s = normalizeBasicTitle(s)
-	for _, art := range []string{"the ", "a ", "an "} {
-		if strings.HasPrefix(s, art) && len([]rune(strings.TrimPrefix(s, art))) >= DupMinStrippedTitleRunes {
-			s = strings.TrimPrefix(s, art)
-			break
+	// Combine inline subtitle and DB subtitle field (avoiding duplicates).
+	rawSub := inlineSub
+	if subField != "" {
+		subFieldNorm := normalizeBasicTitle(subField)
+		inlineNorm := normalizeBasicTitle(inlineSub)
+		if rawSub == "" {
+			rawSub = subField
+		} else if subFieldNorm != "" && !strings.Contains(inlineNorm, subFieldNorm) {
+			rawSub = rawSub + ": " + subField
 		}
 	}
-	return strings.TrimSpace(s), titleVol
+
+	// Count substantive colon levels inside rawSub (e.g. "Jobless Reincarnation: Recollections" -> 2).
+	if rawSub != "" {
+		for _, seg := range strings.Split(rawSub, ":") {
+			if cleanSubstantiveSubtitle(seg) != "" {
+				out.subColonDepth++
+			}
+		}
+		out.subStem = cleanSubstantiveSubtitle(rawSub)
+	}
+
+	// 6. Strip trailing ", Book N" / ", Vol. N" / "#N" suffix from basePart, and detect
+	// standalone trailing edition/book numbers (e.g., "He Who Fights with Monsters 2").
+	basePart = dupTrailingVolRe.ReplaceAllString(basePart, "")
+	basePart = strings.TrimSpace(basePart)
+	if out.volNum == "" && out.partNum == "" {
+		if m := dupTrailingNumRe.FindStringSubmatch(basePart); len(m) >= 2 {
+			prefixBeforeNum := strings.TrimSpace(basePart[:len(basePart)-len(m[0])])
+			if len([]rune(normalizeBasicTitle(prefixBeforeNum))) >= DupMinStrippedTitleRunes {
+				out.trailingNum = normalizeVolumeNumber(m[1])
+				basePart = prefixBeforeNum
+			}
+		}
+	}
+
+	// 7. Normalize punctuation/case/whitespace and strip leading English articles.
+	baseNorm := stripLeadingArticle(normalizeBasicTitle(basePart))
+	out.baseStem = strings.TrimSpace(baseNorm)
+	if out.subStem != "" {
+		out.fullStem = strings.TrimSpace(out.baseStem + " " + out.subStem)
+	} else {
+		out.fullStem = out.baseStem
+	}
+	return out
+}
+
+func cleanSubstantiveSubtitle(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	s = dupEditionParenRe.ReplaceAllString(s, " ")
+	s = dupEditionTailRe.ReplaceAllString(s, "")
+	s = dupSubVolStripRe.ReplaceAllString(s, " ")
+	s = dupGenericSubRe.ReplaceAllString(s, " ")
+	s = normalizeBasicTitle(s)
+	s = stripLeadingArticle(s)
+	// Strip standalone leftover connector words if nothing substantive remains.
+	if len([]rune(s)) < 3 {
+		return ""
+	}
+	return s
+}
+
+func stripLeadingArticle(s string) string {
+	for _, art := range []string{"the ", "a ", "an "} {
+		if strings.HasPrefix(s, art) && len([]rune(strings.TrimPrefix(s, art))) >= DupMinStrippedTitleRunes {
+			return strings.TrimPrefix(s, art)
+		}
+	}
+	return s
 }
 
 func stripLeadingSeriesPrefix(rawTitle, seriesNorm string) (string, bool) {
@@ -740,7 +955,13 @@ func buildDupBookIndex(idx int, b store.Book) dupBookIndex {
 	authorNorm := EntitySimilarityKey(b.Author)
 	parts := splitNormalizedAuthors(b.Author)
 	exactTitle := normalizeBasicTitle(b.Title)
-	fuzzyTitle, titleVol := FuzzyTitleStem(b.Title, b.Series)
+	parsed := parseDupTitle(b.Title, b.Subtitle, b.Series)
+
+	seriesSeq, seriesPart := parseSeriesIndexField(b.SeriesIndex)
+	partNum := parsed.partNum
+	if partNum == "" {
+		partNum = seriesPart
+	}
 
 	return dupBookIndex{
 		idx:           idx,
@@ -748,13 +969,19 @@ func buildDupBookIndex(idx int, b store.Book) dupBookIndex {
 		authorNorm:    authorNorm,
 		authorParts:   parts,
 		exactTitle:    exactTitle,
-		fuzzyTitle:    fuzzyTitle,
-		titleTokens:   strings.Fields(fuzzyTitle),
-		titleVol:      titleVol,
+		fuzzyTitle:    parsed.baseStem,
+		subStem:       parsed.subStem,
+		fullStem:      parsed.fullStem,
+		subColonDepth: parsed.subColonDepth,
+		titleTokens:   strings.Fields(parsed.baseStem),
+		titleVol:      parsed.volNum,
+		partNum:       partNum,
+		trailingNum:   parsed.trailingNum,
 		seriesNorm:    EntitySimilarityKey(b.Series),
-		seriesSeqNorm: normalizeVolumeNumber(b.SeriesIndex),
+		seriesSeqNorm: seriesSeq,
 		asinUpper:     strings.ToUpper(strings.TrimSpace(b.AudibleASIN)),
 		fingerprint:   strings.TrimSpace(b.Fingerprint),
+		isDramatized:  IsDramatizedEdition(b),
 	}
 }
 
@@ -813,10 +1040,83 @@ func normalizeBasicTitle(raw string) string {
 	return strings.Join(strings.Fields(b.String()), " ")
 }
 
+func parseSeriesIndexField(raw string) (seq string, part string) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "", ""
+	}
+	if m := dupPartTokenRe.FindStringSubmatch(s); len(m) >= 2 {
+		part = normalizeVolumeNumber(m[1])
+		// If the entire field is just "Part 2", treat as part number only so it doesn't collide with Book/Vol.
+		if strings.TrimSpace(dupPartTokenRe.ReplaceAllString(s, "")) == "" {
+			return "", part
+		}
+	}
+	if m := dupVolumeTokenRe.FindStringSubmatch(s); len(m) >= 2 {
+		return normalizeVolumeNumber(m[1]), part
+	}
+	if m := dupSeriesSeqOfRe.FindStringSubmatch(s); len(m) >= 2 {
+		return normalizeVolumeNumber(m[1]), part
+	}
+	return normalizeVolumeNumber(s), part
+}
+
 func normalizeVolumeNumber(raw string) string {
 	s := strings.TrimSpace(raw)
 	if s == "" {
 		return ""
+	}
+	// Normalize range separators ("1 – 3" -> "1-3").
+	s = strings.NewReplacer("–", "-", "—", "-").Replace(s)
+	if left, right, ok := strings.Cut(s, "-"); ok {
+		ln := normalizeVolumeNumber(left)
+		rn := normalizeVolumeNumber(right)
+		if ln != "" && rn != "" {
+			return ln + "-" + rn
+		}
+	}
+	lower := strings.ToLower(s)
+	switch lower {
+	case "one", "i":
+		return "1"
+	case "two", "ii":
+		return "2"
+	case "three", "iii":
+		return "3"
+	case "four", "iv":
+		return "4"
+	case "five", "v":
+		return "5"
+	case "six", "vi":
+		return "6"
+	case "seven", "vii":
+		return "7"
+	case "eight", "viii":
+		return "8"
+	case "nine", "ix":
+		return "9"
+	case "ten", "x":
+		return "10"
+	case "xi":
+		return "11"
+	case "xii":
+		return "12"
+	case "xiii":
+		return "13"
+	case "xiv":
+		return "14"
+	case "xv":
+		return "15"
+	case "xvi":
+		return "16"
+	case "xvii":
+		return "17"
+	case "xviii":
+		return "18"
+	case "xix":
+		return "19"
+	case "xx":
+		return "20"
 	}
 	// Strip leading zeros on numeric volume tokens ("01" -> "1", "01.5" -> "1.5").
 	if n, err := strconv.Atoi(s); err == nil && n >= 0 {
@@ -831,15 +1131,23 @@ func normalizeVolumeNumber(raw string) string {
 			return strconv.Itoa(n) + "." + frac
 		}
 	}
-	return strings.ToLower(s)
+	return lower
+}
+
+func hasExplicitSequence(b dupBookIndex) bool {
+	return b.titleVol != "" || b.seriesSeqNorm != "" || b.partNum != "" || b.trailingNum != ""
 }
 
 func hasConflictingSeriesVolume(a, b dupBookIndex) bool {
-	// 1. Both have explicit title volume numbers that disagree (e.g., "Book 1" vs "Book 2").
+	// 1. Conflicting explicit Part numbers (e.g., "Part 1" vs "Part 2", even inside the same volume).
+	if a.partNum != "" && b.partNum != "" && a.partNum != b.partNum {
+		return true
+	}
+	// 2. Both have explicit title volume/book numbers that disagree (e.g., "Vol. 1" vs "Vol. 2").
 	if a.titleVol != "" && b.titleVol != "" && a.titleVol != b.titleVol {
 		return true
 	}
-	// 2. Both have explicit SeriesIndex that disagree within the same/similar series (or blank series).
+	// 3. Both have explicit SeriesIndex that disagree within the same/similar series (or blank series).
 	if a.seriesSeqNorm != "" && b.seriesSeqNorm != "" && a.seriesSeqNorm != b.seriesSeqNorm {
 		sameSeries := a.seriesNorm == "" || b.seriesNorm == "" ||
 			a.seriesNorm == b.seriesNorm ||
@@ -848,12 +1156,74 @@ func hasConflictingSeriesVolume(a, b dupBookIndex) bool {
 			return true
 		}
 	}
-	// 3. One has explicit title volume and the other has conflicting SeriesIndex.
+	// 4. Cross-check explicit title volume against the other book's SeriesIndex.
 	if a.titleVol != "" && b.seriesSeqNorm != "" && a.titleVol != b.seriesSeqNorm {
 		return true
 	}
 	if b.titleVol != "" && a.seriesSeqNorm != "" && b.titleVol != a.seriesSeqNorm {
 		return true
+	}
+	// 5. Standalone trailing edition/book numbers (e.g., "He Who Fights with Monsters 2" vs "... 3" or bare "...").
+	if a.trailingNum != "" && b.trailingNum != "" && a.trailingNum != b.trailingNum {
+		return true
+	}
+	if a.trailingNum != "" {
+		otherExplicit := b.titleVol
+		if otherExplicit == "" {
+			otherExplicit = b.seriesSeqNorm
+		}
+		if otherExplicit != "" && a.trailingNum != otherExplicit {
+			return true
+		}
+		if otherExplicit == "" && b.trailingNum == "" && a.trailingNum != "1" {
+			return true
+		}
+	}
+	if b.trailingNum != "" {
+		otherExplicit := a.titleVol
+		if otherExplicit == "" {
+			otherExplicit = a.seriesSeqNorm
+		}
+		if otherExplicit != "" && b.trailingNum != otherExplicit {
+			return true
+		}
+		if otherExplicit == "" && a.trailingNum == "" && b.trailingNum != "1" {
+			return true
+		}
+	}
+	// 6. Part >= 2 on one side against a bare unnumbered copy on the other side.
+	if a.partNum != "" && a.partNum != "1" && b.partNum == "" && b.seriesSeqNorm == "" {
+		return true
+	}
+	if b.partNum != "" && b.partNum != "1" && a.partNum == "" && a.seriesSeqNorm == "" {
+		return true
+	}
+	return false
+}
+
+func hasConflictingSubtitles(a, b dupBookIndex) bool {
+	// 1. Both books have substantive subtitles: require high subtitle similarity so
+	// "Mushoku Tensei: Jobless Reincarnation" never collapses into "Redundant Reincarnation" or "Recollections".
+	if a.subStem != "" && b.subStem != "" {
+		return combinedStringSimilarity(a.subStem, b.subStem) < DupFuzzyTitleMinSimilarity
+	}
+	// 2. Asymmetric colon-prefix fallback guard:
+	// When one book has NO substantive subtitle and the other DOES, allow colon-prefix
+	// fallback for plain standalone books (e.g., "Sapiens" vs "Sapiens: A Brief History of Humankind"),
+	// but veto multi-level colon titles ("A: B: C" vs bare "A") and asymmetric numbered/unnumbered
+	// pairs (bare "Mushoku Tensei" vs "Mushoku Tensei: Jobless Reincarnation, Vol. 1", or
+	// "Jobless Reincarnation, Vol. 1" vs "Jobless Reincarnation: Recollections").
+	if a.subStem != "" || b.subStem != "" {
+		subSide := a
+		if b.subStem != "" {
+			subSide = b
+		}
+		if subSide.subColonDepth >= 2 {
+			return true
+		}
+		if hasExplicitSequence(a) != hasExplicitSequence(b) {
+			return true
+		}
 	}
 	return false
 }
@@ -868,32 +1238,41 @@ func matchFuzzyPair(a, b dupBookIndex) (confidence float64, reason string, ok bo
 	if hasConflictingSeriesVolume(a, b) {
 		return 0, "", false
 	}
+	if hasConflictingSubtitles(a, b) {
+		return 0, "", false
+	}
 
 	authorSim := authorPairSimilarity(a, b)
 	if authorSim < DupFuzzyAuthorMinSimilarity {
 		return 0, "", false
 	}
 
-	titleSim := combinedStringSimilarity(a.fuzzyTitle, b.fuzzyTitle)
-	if titleSim < DupFuzzyTitleMinSimilarity {
+	baseSim := combinedStringSimilarity(a.fuzzyTitle, b.fuzzyTitle)
+	if baseSim < DupFuzzyTitleMinSimilarity {
 		return 0, "", false
 	}
 
-	baseSim := 0.65*titleSim + 0.35*authorSim
+	titleSim := baseSim
+	if a.subStem != "" && b.subStem != "" {
+		subSim := combinedStringSimilarity(a.subStem, b.subStem)
+		titleSim = 0.55*baseSim + 0.45*subSim
+	}
+
+	baseSimWeighted := 0.65*titleSim + 0.35*authorSim
 	deltaPct, hasDur := pairwiseDurationDeltaPct(a.book.DurationSec, b.book.DurationSec)
 	if !hasDur {
-		return min(0.82, max(0.70, baseSim*0.84)), "Fuzzy Title + Author (duration unprobed)", true
+		return min(0.82, max(0.70, baseSimWeighted*0.84)), "Fuzzy Title + Author (duration unprobed)", true
 	}
 
 	switch {
 	case deltaPct <= DupSameRecordingMaxDeltaPct:
-		conf := max(DupFuzzyHighConfFloor, min(0.95, baseSim*0.92+0.08))
+		conf := max(DupFuzzyHighConfFloor, min(0.95, baseSimWeighted*0.92+0.08))
 		return conf, fmt.Sprintf("Fuzzy Title + Author (%.1f%% runtime delta - same recording)", deltaPct), true
 	case deltaPct <= DupModerateDeltaMaxPct:
-		conf := min(0.85, max(0.72, baseSim*0.85))
+		conf := min(0.85, max(0.72, baseSimWeighted*0.85))
 		return conf, fmt.Sprintf("Fuzzy Title + Author (%.1f%% runtime delta)", deltaPct), true
 	default:
-		conf := min(DupFuzzyLargeDeltaMaxConf, max(0.52, baseSim*0.70))
+		conf := min(DupFuzzyLargeDeltaMaxConf, max(0.52, baseSimWeighted*0.70))
 		return conf, fmt.Sprintf("Fuzzy Title + Author (%.1f%% runtime delta - check abridged/narrator/omnibus)", deltaPct), true
 	}
 }

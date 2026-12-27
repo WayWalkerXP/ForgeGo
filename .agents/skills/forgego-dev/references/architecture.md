@@ -8,7 +8,7 @@
 | `internal/version/` | `Release`, monotonic `Build`, ldflags/VCS `Commit` & `BuildTime`, `Short()` (`0.2-b<N>`), `Full()`. |
 | `internal/config/` | Viper config loading, defaults, env bindings (`FORGE_*`), and path/provider validation. |
 | `internal/identity/` | UUIDv7 generation, `ShortID` (`~last8`), `.forge_id` atomic sidecar (`sidecar.go`), audio fingerprints, tag/safeio helpers. |
-| `internal/store/` | Pure-Go SQLite WAL (`modernc.org/sqlite`), embedded SQL migrations (`migrations/0001`–`0012`), books/health/duplicates/jobs/proposals/operations/artifacts/prompts/audible_cache/track_overrides repositories. |
+| `internal/store/` | Pure-Go SQLite WAL (`modernc.org/sqlite`), embedded SQL migrations (`migrations/0001`–`0013`), books/health/duplicates/jobs/proposals/operations/artifacts/prompts/audible_cache/track_overrides repositories. |
 | `internal/media/` | `ffprobe` inspection (`probe.go`), transcode/downcode rules (`rules.go`), M4B conversion with chapter preservation & staged track overrides (`convert.go`), cover extraction/download/embedding (`cover.go`), pure-Go M4B structural validation & fast `moov` health probe (`m4b_validate.go`), tag I/O (`tags.go`), and pure-Go ISO-BMFF `stco`/`co64` rewriter (`mp4atoms.go`). |
 | `internal/pipeline/` | Incoming scanner (`incoming_sync.go`), streaming atomic upload placement (`upload.go`), folder track reconciliation (`tracks.go`), on-demand bounded-concurrency library sync (`library_sync.go`), DB-only library health & path drift (`health.go`), batch entity normalization (`normalize.go`), tiered retroactive duplicate scanner (`duplicates.go`) & disposition/transplant/ignore engine (`duplicates_dispose.go`), hard run/shelving gates (`gate.go`), folder/file discovery (`scan.go`), settle checks (`settle.go`), ABS naming (`naming.go`), shelving & `.forge_id` writes (`shelve.go`), duplicate resolution & batch runner (`pipeline.go`), archive/holding/operations rollback (`archive.go`, `archive_manage.go`, `operations.go`). |
 | `internal/audible/` | Regional Audible catalog client (`client.go`, `regions.go`) with SQLite cache, confidence scoring, fuzzy runtime variance check, and ASIN-first unattended fallback (`score.go`). |
@@ -21,7 +21,7 @@
 
 ## SQLite Schema & Migrations (`internal/store/migrations/`)
 
-Current schema version: **v12**.
+Current schema version: **v13**.
 
 1. `0001_initial.sql`: `books`, `book_artifacts`, `operations_log`, `ai_proposals`, `jobs`, `conflicts`.
 2. `0002_audible_and_prompts.sql`: `audible_cache`, `prompt_versions`.
@@ -35,6 +35,7 @@ Current schema version: **v12**.
 10. `0010_library_health_and_normalize.sql`: nullable `has_cover`, `chapter_count`, `track_count` columns + entity/health indexes on `books`; expands `jobs.type` (`library_batch_normalize`, `library_duplicate_scan`, `series_catalog_sync`) and `operations_log.operation` (`normalize`, `normalize_failed`) CHECK constraints.
 11. `0011_library_duplicates.sql`: `duplicate_groups`, `duplicate_group_members` (with `trg_prune_singleton_duplicate_groups` cleanup trigger on book deletion), and `duplicate_ignored_pairs` (`CHECK (book_id_a < book_id_b)`).
 12. `0012_duplicate_disposition_ops.sql`: rebuilds `operations_log` to add `'duplicate_resolve'` to `operation` CHECK constraint.
+13. `0013_ignored_pair_rationale.sql`: adds `reason_category`, `reason_note`, and immutable `context_json` columns to `duplicate_ignored_pairs` for Stage 4C rationale capture & JSONL/JSON dataset export.
 
 ### Book Dispositions (`store.Disposition`)
 
@@ -73,12 +74,12 @@ Current schema version: **v12**.
   - `GET /api/jobs`, `POST /api/jobs/{id}/cancel`
   - `POST /api/pipeline/{scan,run}`, `POST /api/library/sync`
   - `GET /api/library/health`, `GET /api/library/entities`, `POST /api/library/normalize/preview`, `POST /api/library/normalize`
-  - `GET /api/library/duplicates`, `POST /api/library/duplicates/scan`, `POST /api/library/duplicates/groups/{id}/{move-holding,delete,transplant,recommend,ignore}`, `POST /api/library/duplicates/ignored/unignore`, `DELETE /api/library/duplicates/ignored`
+  - `GET /api/library/duplicates`, `POST /api/library/duplicates/scan`, `POST /api/library/duplicates/groups/{id}/{move-holding,delete,transplant,recommend,ignore}`, `POST /api/library/duplicates/ignored/unignore`, `DELETE /api/library/duplicates/ignored`, `GET /api/duplicates/ignored/export` (alias `/api/library/duplicates/ignored/export`)
   - `GET /api/operations`, `POST /api/operations/{id}/revert`
   - `GET /api/archive`, `GET /api/archive/{id}/cover`, `GET /api/archive/{id}/audio`, `POST /api/archive/{id}/reviewed`, `POST /api/archive/delete-reviewed`, `DELETE /api/archive/{id}` (all accept optional `?lens=archive|duplicates`)
   - `GET/PUT /api/settings`, `POST /api/settings/models`, `GET/POST /api/prompts`
 - **HTMX fragments**:
-  - `/ui/nav/counts`, `/ui/incoming/table`, `/ui/incoming/{id}/tracks`, `/ui/library/lens`, `/ui/library/health/{table,entities,normalize/preview,normalize}`, `/ui/library/duplicates/{list,scan,groups/{id}/move-holding,groups/{id}/transplant,groups/{id}/recommend,groups/{id}/ignore,ignored/unignore}`, `/ui/books/table`, `/ui/player/{id}` (optional `?track=<rel_path>`)
+  - `/ui/nav/counts`, `/ui/incoming/table`, `/ui/incoming/{id}/tracks`, `/ui/library/lens`, `/ui/library/health/{table,entities,normalize/preview,normalize}`, `/ui/library/duplicates/{list,scan,groups/{id}/move-holding,groups/{id}/transplant,groups/{id}/recommend,groups/{id}/ignore-modal,groups/{id}/ignore,ignored/unignore}`, `/ui/books/table`, `/ui/player/{id}` (optional `?track=<rel_path>`)
   - `/ui/books/{id}/{modal,metadata,ready,audible/search,audible/compare,duplicate,duplicate/resolve,clean,delete,delete-confirm,delete-file}`
   - `/ui/proposals/{list,acknowledge-resolved,{id},{id}/approve,{id}/reject,{id}/revert,{id}/acknowledge}`
   - `/ui/jobs/{table,{id}/cancel}`, `/ui/operations/{table,{id}/revert}`
@@ -90,7 +91,7 @@ Current schema version: **v12**.
 
 - **Top Navigation (`web/templates/layout.html`):** 4 primary workflow tabs (`Incoming`, `Library`, `Review`, `Holding`) on the left, with right-aligned utility chrome (`Jobs` live SSE status pill linking to `/jobs` showing calm `Idle` vs pulsing `N active`, compact `Settings` gear icon linking to `/settings`, `Theme`, and SSE indicator). All counters and the Jobs status pill share the single `<body hx-ext="sse" sse-connect="/api/events">` stream via `/ui/nav/counts` OOB swaps.
 - **Holding Lens Shell (`web/templates/archive.html`):** Single-row segmented lens switcher inside `#holding-lens-root` (`?lens=archive` **Archive** for `archive_dir` | `?lens=duplicates` **Duplicates** for `duplicates_dir`, HTMX swap via `/ui/holding/lens`) with independent per-lens `Reviewed` toggles, side-by-side compare modals, and direct audio sampling. `#mini-player` lives outside `<main class="workspace">`.
-- **Library Lens Shell (`web/templates/library.html`):** Single-row segmented lens switcher inside `#library-lens-root` (`?lens=all` **All Books** | `?lens=duplicates` **Duplicates** | `?lens=health` **Health**, HTMX swap via `/ui/library/lens`). The **Duplicates** lens (Stage 4A + 4B) runs `library_duplicate_scan`, renders side-by-side comparison cards with `All | Exact / ASIN | Fuzzy | Ignored` filtering and automatic **Recommended Keep** scoring, and wires immediate pre-flight-checked disposition actions (`Move to Holding (Duplicates)`, `Pull Metadata/Cover…` transplant modal, confirmed `Delete…`, `Set as Keep`, `Not Duplicates` / `Un-ignore`). The **Health** lens provides read-only audit filter chips (`Missing Cover`, `Non-M4B / Multi-file`, `Unchaptered M4B`, `Missing Narrator`, `Missing Series`, `Sparse Metadata`, DB-only `Path Drift`) with per-row reason pills plus the **Normalize Entities** (`Authors | Series | Narrators`) batch rename/merge workspace backed by `library_batch_normalize` background jobs. `#mini-player` lives outside `<main class="workspace">` so playback survives lens and table updates.
+- **Library Lens Shell (`web/templates/library.html`):** Single-row segmented lens switcher inside `#library-lens-root` (`?lens=all` **All Books** | `?lens=duplicates` **Duplicates** | `?lens=health` **Health**, HTMX swap via `/ui/library/lens`). The **Duplicates** lens (Stages 4A–4C) runs `library_duplicate_scan` (with explicit volume/part/sequel veto, substantive subtitle preservation, transitive hub protection, and Dramatized / Full-Cast vs. Standard detection), renders side-by-side comparison cards with `All | Exact / ASIN | Fuzzy | Ignored` filtering and automatic **Recommended Keep** scoring, and wires immediate pre-flight-checked disposition actions (`Move to Holding (Duplicates)`, `Pull Metadata/Cover…` transplant modal, confirmed `Delete…`, `Set as Keep`, `Not Duplicates` rationale modal capturing `reason_category`/`reason_note`/`context_json`, `Un-ignore`, and JSONL export). The **Health** lens provides read-only audit filter chips (`Missing Cover`, `Non-M4B / Multi-file`, `Unchaptered M4B`, `Missing Narrator`, `Missing Series`, `Sparse Metadata`, DB-only `Path Drift`) with per-row reason pills plus the **Normalize Entities** (`Authors | Series | Narrators`) batch rename/merge workspace backed by `library_batch_normalize` background jobs. `#mini-player` lives outside `<main class="workspace">` so playback survives lens and table updates.
 - Incoming & Library tables include the narrow `Br/Ch` column (`128/2`) between
   `Fmt` and `Duration` (taking width from `Series`).
 - Column headers are clickable to sort ascending/descending across the full
