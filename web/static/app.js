@@ -148,6 +148,51 @@
     }
   };
 
+  window.forgeOpenKeysModal = function () {
+    if (modalBusy) return;
+    const modalRoot = document.getElementById("modal-root");
+    if (!modalRoot) return;
+    modalRoot.innerHTML =
+      '<div class="modal-backdrop" onclick="if (event.target === this) forgeCloseModal()">' +
+        '<div id="keys-modal-dialog" class="modal-dialog modal-dialog-sm" role="dialog" aria-modal="true" aria-labelledby="keys-modal-title">' +
+          '<div class="modal-header">' +
+            '<h2 id="keys-modal-title" class="modal-title">Keyboard Shortcuts</h2>' +
+            '<div class="modal-header-actions">' +
+              '<button type="button" class="btn btn-xs" onclick="forgeCloseModal()" title="Close (Esc)">✕</button>' +
+            '</div>' +
+          '</div>' +
+          '<div class="modal-body">' +
+            '<div class="keys-section-title">Listings (Incoming, Library, Archive)</div>' +
+            '<table class="keys-table">' +
+              '<tr><td class="keys-col-key"><span class="kbd">/</span></td><td>Focus search box</td></tr>' +
+              '<tr><td class="keys-col-key"><span class="kbd">j</span> / <span class="kbd">k</span></td><td>Select next / previous row</td></tr>' +
+              '<tr><td class="keys-col-key"><span class="kbd">[</span> / <span class="kbd">]</span></td><td>Previous / next page (250 per page)</td></tr>' +
+              '<tr><td class="keys-col-key"><span class="kbd">Enter</span></td><td>Jump directly to page (in page number box)</td></tr>' +
+            '</table>' +
+            '<div class="keys-section-title">Review Inbox</div>' +
+            '<table class="keys-table">' +
+              '<tr><td class="keys-col-key"><span class="kbd">j</span> / <span class="kbd">k</span></td><td>Next / previous proposal</td></tr>' +
+              '<tr><td class="keys-col-key"><span class="kbd">a</span></td><td>Approve &amp; apply selected proposal</td></tr>' +
+              '<tr><td class="keys-col-key"><span class="kbd">r</span></td><td>Reject selected proposal</td></tr>' +
+              '<tr><td class="keys-col-key"><span class="kbd">u</span></td><td>Revert applied proposal</td></tr>' +
+              '<tr><td class="keys-col-key"><span class="kbd">d</span></td><td>Acknowledge &amp; clear resolved item</td></tr>' +
+            '</table>' +
+            '<div class="keys-section-title">General</div>' +
+            '<table class="keys-table">' +
+              '<tr><td class="keys-col-key"><span class="kbd">?</span></td><td>Show / hide keyboard shortcuts</td></tr>' +
+              '<tr><td class="keys-col-key"><span class="kbd">Esc</span></td><td>Close open modal or confirmation dialog</td></tr>' +
+            '</table>' +
+            '<div class="modal-footer">' +
+              '<span class="muted" style="font-size:11px;">Shortcuts are ignored while typing in an input.</span>' +
+              '<button id="btn-close-keys-modal" type="button" class="btn" onclick="forgeCloseModal()">Close</button>' +
+            '</div>' +
+          '</div>' +
+        '</div>' +
+      '</div>';
+    const closeBtn = document.getElementById("btn-close-keys-modal");
+    if (closeBtn) closeBtn.focus();
+  };
+
   window.forgeCloseDeleteConfirm = function () {
     if (modalBusy) return;
     const deleteRoot = document.getElementById("delete-modal-root");
@@ -484,8 +529,23 @@
       return;
     }
 
-    // Do not hijack navigation keys while a modal is open.
     const modalRoot = document.getElementById("modal-root");
+
+    // "?" toggles the Keyboard Shortcuts modal when no other modal is open.
+    if (e.key === "?") {
+      if (document.getElementById("keys-modal-dialog")) {
+        e.preventDefault();
+        window.forgeCloseModal();
+        return;
+      }
+      if (!modalRoot || modalRoot.innerHTML.trim() === "") {
+        e.preventDefault();
+        window.forgeOpenKeysModal();
+        return;
+      }
+    }
+
+    // Do not hijack navigation keys while a modal is open.
     if (modalRoot && modalRoot.innerHTML.trim() !== "") {
       return;
     }

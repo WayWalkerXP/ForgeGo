@@ -86,7 +86,7 @@ The Web UI is served at `http://<host>:<port>/` with a **Gruvbox Dark** default 
      - **Keep Library (Move Incoming to Duplicates):** Sets the incoming copy aside in `duplicates_dir`.
    - Instant field-scoped filter/search via HTMX without page reloads: choose **All fields** (default) or target a single column (`Author`, `Title`, `Subtitle`, `Series`, `Narrator`, `ASIN`, `Path / File`, `FORGE_ID`) via the search dropdown on Incoming and Library.
    - **Pagination (`250` per page):** Incoming, Library, and Archive paginate at `250` rows per page with First/Prev/Next/Last buttons and a direct page jump box in the toolbar while preserving your current page across modal edits and SSE refreshes.
-   - Shortcuts: `/` focuses search; `[` / `]` previous/next page; `j` / `k` moves row selection.
+   - **Keyboard Shortcuts (`Keys` / `?`):** Click the **Keys** button in the toolbar (or press `?`) to open the shortcuts popup (`/` search, `[`/`]` page, `j`/`k` select, `Esc` close).
 2. **Review Inbox (`/review`):**
    - Split-pane view: unacknowledged pending and auto-applied proposals on the left with confidence color coding (green `>= 90%`, yellow `70–89%`, red `< 70%`), per-item **`✕`** dismiss buttons, and a **`Clear Resolved`** toolbar button to clear all resolved (`auto_applied`, `approved`, `rejected`, `reverted`) items in one click without deleting audit history.
    - Right pane shows reasoning, prompt version, side-by-side **Current vs. Editable Proposed** field diffs, and action buttons (including **Acknowledge & Clear** for resolved items).

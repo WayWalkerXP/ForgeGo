@@ -22,9 +22,9 @@
     <input id="book-dir" type="hidden" name="dir" value="{{.SortDir}}">
     <input id="book-page" type="hidden" name="page" value="{{.Pager.Page}}">
   </form>
-  <div class="toolbar-group muted">
+  <div class="toolbar-group">
     <div id="table-pager" class="pager-group">{{template "table_pager" .Pager}}</div>
-    <span><span class="kbd">/</span> search · <span class="kbd">[</span>/<span class="kbd">]</span> page · <span class="kbd">j</span>/<span class="kbd">k</span> select</span>
+    {{template "keys_button"}}
   </div>
 </div>
 
