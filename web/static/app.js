@@ -760,8 +760,13 @@
     const urlKey = card.getAttribute("data-series-url-key") || "";
     if (!urlKey) return;
     const novCb = document.getElementById("series-novellas");
-    const novFlag = novCb && novCb.checked ? "1" : "0";
-    const endpoint = "/ui/library/series/" + encodeURIComponent(urlKey) + "/books?novellas=" + novFlag;
+    const omnCb = document.getElementById("series-omnibuses");
+    const ignCb = document.getElementById("series-ignored");
+    const qs = new URLSearchParams();
+    qs.set("novellas", novCb && novCb.checked ? "1" : "0");
+    qs.set("omnibuses", omnCb && omnCb.checked ? "1" : "0");
+    qs.set("ignored", ignCb && ignCb.checked ? "1" : "0");
+    const endpoint = "/ui/library/series/" + encodeURIComponent(urlKey) + "/books?" + qs.toString();
 
     body.innerHTML = '<div class="series-hidden-note">Loading books…</div>';
     if (window.htmx && typeof window.htmx.ajax === "function") {

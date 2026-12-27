@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode"
 )
 
 const (
@@ -54,9 +55,83 @@ var (
 	seqListSplitRe       = regexp.MustCompile(`(?i)\s*(?:,|&|\band\b|\+|/)\s*`)
 	seqRangeWordRe       = regexp.MustCompile(`(?i)\s+(?:to|through|thru)\s+`)
 	seqInnerLabelRe      = regexp.MustCompile(`(?i)^(?:books?|bk\.?|vols?\.?|volumes?|parts?|pt\.?|episodes?|ep\.?|no\.?|#)\s*`)
-	titleFallbackRangeRe = regexp.MustCompile(`(?i)\b(?:books?|bk\.?|vols?\.?|volumes?|omnibus|box\s*set)\s*[:#]?\s*(\d+(?:\.\d+)?\s*(?:[-–—]|to|through|thru)\s*\d+(?:\.\d+)?(?:\s*,\s*\d+(?:\.\d+)?)*)\b`)
+	titleFallbackRangeRe  = regexp.MustCompile(`(?i)\b(?:books?|bk\.?|vols?\.?|volumes?|omnibus|box\s*set)\s*[:#]?\s*(\d+(?:\.\d+)?\s*(?:[-–—]|to|through|thru)\s*\d+(?:\.\d+)?(?:\s*,\s*\d+(?:\.\d+)?)*)\b`)
 	titleFallbackSingleRe = regexp.MustCompile(`(?i)(?:\b(?:books?|bk\.?|vol(?:ume)?\.?)\s+|#)(\d+(?:\.\d+)?)\b`)
+	omnibusTitleMarkerRe  = regexp.MustCompile(`(?i)\b(?:box\s*set|boxset|omnibus|publisher'?s?\s+pack|complete\s+(?:series|trilogy|collection|quartet|duology)|collection:\s*books?|books?\s+\d+\s*[-–—]\s*\d+|vols?\.?\s*\d+\s*[-–—]\s*\d+|volumes?\s+\d+\s*[-–—]\s*\d+)\b`)
+	bookTitleEditionRe    = regexp.MustCompile(`(?i)[\(\[]\s*(?:unabridged|abridged|(?:a\s+)?dramati[sz]ed(?:\s+adaptation|\s+edition)?|graphic\s*audio|full[\s-]*cast[^\)\]]*|audiobook|audio\s*book|books?\s+\d+(?:\.\d+)?(?:\s+of\s+\d+)?|vol(?:ume)?\.?\s*\d+(?:\.\d+)?|#\d+(?:\.\d+)?)\s*[\)\]]`)
+	bookTitleTrailVolRe   = regexp.MustCompile(`(?i)[\s,:\-–—]+(?:(?:books?|bk\.?|vol(?:ume)?\.?|parts?|pt\.?)\s*\d+(?:\.\d+)?(?:\s+of\s+\d+)?|#\d+(?:\.\d+)?|unabridged|abridged|dramati[sz]ed\s+adaptation|audiobook)\s*$`)
 )
+
+// HasOmnibusTitleMarker reports whether title or subtitle contains box-set,
+// omnibus, collection, or publisher's pack markers.
+func HasOmnibusTitleMarker(title, subtitle string) bool {
+	for _, s := range []string{title, subtitle} {
+		if strings.TrimSpace(s) != "" && omnibusTitleMarkerRe.MatchString(s) {
+			return true
+		}
+	}
+	return false
+}
+
+// NormalizeSeriesBookTitle strips edition markers, leading "<Series>[, Book N]:"
+// prefixes, trailing volume labels, punctuation, and leading articles for matching
+// local owned titles against Audible catalog entries.
+func NormalizeSeriesBookTitle(title, seriesName string) string {
+	s := strings.TrimSpace(title)
+	if s == "" {
+		return ""
+	}
+	s = bookTitleEditionRe.ReplaceAllString(s, " ")
+	s = strings.TrimSpace(s)
+
+	seriesNorm := cleanAlphaNumWords(seriesName)
+	if seriesNorm != "" {
+		for _, sep := range []string{":", " — ", " – ", " - "} {
+			if left, right, ok := strings.Cut(s, sep); ok {
+				leftClean := cleanAlphaNumWords(bookTitleTrailVolRe.ReplaceAllString(left, ""))
+				rightClean := cleanAlphaNumWords(right)
+				if leftClean == seriesNorm && len([]rune(rightClean)) >= 3 {
+					s = strings.TrimSpace(right)
+					break
+				}
+			}
+		}
+	}
+
+	for {
+		next := strings.TrimSpace(bookTitleTrailVolRe.ReplaceAllString(s, ""))
+		if next == s {
+			break
+		}
+		s = next
+	}
+	s = cleanAlphaNumWords(s)
+	for _, art := range []string{"the ", "a ", "an "} {
+		if strings.HasPrefix(s, art) && len([]rune(strings.TrimPrefix(s, art))) >= 3 {
+			s = strings.TrimPrefix(s, art)
+			break
+		}
+	}
+	return strings.TrimSpace(s)
+}
+
+func cleanAlphaNumWords(raw string) string {
+	repl := strings.NewReplacer("’", "'", "‘", "'", "`", "'", "–", " ", "—", " ", "&", " and ")
+	s := repl.Replace(strings.ToLower(strings.TrimSpace(raw)))
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range s {
+		switch {
+		case r == '\'':
+			continue
+		case unicode.IsLetter(r) || unicode.IsDigit(r):
+			b.WriteRune(r)
+		default:
+			b.WriteByte(' ')
+		}
+	}
+	return strings.Join(strings.Fields(b.String()), " ")
+}
 
 // ParseSeriesSequence parses a raw series_sequence / series_index string cleanly.
 func ParseSeriesSequence(raw string) ParsedSequence {

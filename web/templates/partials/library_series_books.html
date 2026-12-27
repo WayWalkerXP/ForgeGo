@@ -1,5 +1,65 @@
 {{define "library_series_books"}}
+{{$seriesURLKey := .SeriesURLKey}}
 <div class="series-books-list" data-series-detail="{{.SeriesKey}}">
+  <div class="series-audible-strip">
+    <div class="series-audible-strip-left">
+      <span class="muted">Audible:</span>
+      {{if .AudibleSeriesID}}
+        <a href="{{.AudibleSeriesURL}}" target="_blank" rel="noopener noreferrer" class="series-audible-id-link" title="Open series on Audible ({{.AudibleRegion}})">
+          <code>{{.AudibleSeriesID}}</code> ({{.AudibleRegion}}) ↗
+        </a>
+      {{else}}
+        <span class="muted">Not linked yet</span>
+      {{end}}
+      <span class="muted">·</span>
+      <span class="muted">Checked: {{.LastCheckedLabel}}</span>
+      {{if .LastError}}
+        <span class="badge badge-failed" title="{{.LastError}}">⚠ {{.LastError}}</span>
+      {{end}}
+    </div>
+    <div class="series-audible-strip-right">
+      <button type="button"
+              class="btn btn-xs"
+              onclick="var f=document.getElementById('audible-override-{{.SeriesDOMID}}');if(f){f.style.display=f.style.display==='none'?'flex':'none';}"
+              title="Set or reset linked Audible Series ASIN">
+        Override ID
+      </button>
+      <button type="button"
+              class="btn btn-xs btn-primary"
+              hx-post="/ui/library/series/{{.SeriesURLKey}}/check"
+              hx-target="#toast-area"
+              hx-swap="innerHTML"
+              title="Force an immediate Audible catalog check for this series">
+        Check Now
+      </button>
+    </div>
+  </div>
+
+  <form id="audible-override-{{.SeriesDOMID}}"
+        class="series-override-bar"
+        style="display:none;"
+        hx-post="/ui/library/series/{{.SeriesURLKey}}/audible-id"
+        hx-include="#series-status,#book-search,#series-sort,#series-novellas,#series-omnibuses,#series-ignored,#book-page,#series-open-keys"
+        hx-target="#series-list-container"
+        hx-swap="innerHTML">
+    <label for="audible-id-input-{{.SeriesDOMID}}" class="muted" style="font-size:11px;">Audible Series ASIN:</label>
+    <input id="audible-id-input-{{.SeriesDOMID}}"
+           type="text"
+           name="audible_series_id"
+           value="{{.AudibleSeriesID}}"
+           placeholder="e.g. B006K1M5K6"
+           maxlength="10"
+           style="width:120px;font-size:11px;padding:2px 6px;">
+    <select name="audible_region" style="font-size:11px;padding:2px 4px;">
+      <option value="us" {{if eq .AudibleRegion "us"}}selected{{end}}>US</option>
+      <option value="uk" {{if eq .AudibleRegion "uk"}}selected{{end}}>UK</option>
+      <option value="au" {{if eq .AudibleRegion "au"}}selected{{end}}>AU</option>
+      <option value="ca" {{if eq .AudibleRegion "ca"}}selected{{end}}>CA</option>
+    </select>
+    <button type="submit" class="btn btn-xs btn-ok">Save ID</button>
+    <button type="submit" name="reset" value="true" class="btn btn-xs">Reset</button>
+  </form>
+
   {{if not .Items}}
     <div class="series-hidden-note">
       {{if gt .HiddenNovellaCount 0}}
@@ -16,6 +76,67 @@
           <div class="series-missing-text">
             <strong>{{.MissingLabel}}</strong>
             <span class="muted">· Not currently in library</span>
+          </div>
+        </div>
+      {{else if .IsAudible}}
+        <div class="series-book-row {{if .IsIgnored}}is-audible-ignored{{else if .IsUpcoming}}is-audible-upcoming{{else}}is-audible-missing{{end}}"
+             data-audible-asin="{{.ASIN}}"
+             data-entry-key="{{.EntryKey}}">
+          <span class="badge {{.SeqClass}} series-seq-badge">{{.SeqDisplay}}</span>
+          <div class="series-book-info">
+            <div class="series-book-title-line">
+              {{if .IsIgnored}}
+                <span class="badge badge-subtle">Ignored</span>
+              {{else if .IsUpcoming}}
+                <span class="badge badge-running">UPCOMING</span>
+              {{else}}
+                <span class="badge badge-warn">Missing</span>
+              {{end}}
+              {{if .IsOmnibus}}
+                <span class="badge badge-pending">Box Set / Omnibus</span>
+              {{end}}
+              <strong class="series-book-title" title="{{.Title}}">{{.Title}}</strong>
+              {{if .Subtitle}}
+                <span class="muted" style="font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">{{.Subtitle}}</span>
+              {{end}}
+            </div>
+            <div class="series-book-meta">
+              <span>{{if .Narrator}}{{.Narrator}}{{else}}<em class="muted">narrator TBA</em>{{end}}</span>
+              <span>·</span>
+              <span>{{.DurationDisplay}}</span>
+              {{if .ReleaseDate}}
+                <span>·</span>
+                <span>{{if .IsUpcoming}}Releases {{else}}Released {{end}}{{.ReleaseDate}}</span>
+              {{end}}
+              {{if .ASIN}}
+                <span>·</span>
+                <span class="muted">{{.ASIN}}</span>
+              {{end}}
+            </div>
+          </div>
+          <div class="series-book-actions">
+            {{if .AudibleURL}}
+              <a class="btn btn-xs" href="{{.AudibleURL}}" target="_blank" rel="noopener noreferrer" title="View on Audible">Audible ↗</a>
+            {{end}}
+            {{if .IsIgnored}}
+              <button type="button"
+                      class="btn btn-xs"
+                      hx-post="/ui/library/series/{{$seriesURLKey}}/unignore"
+                      hx-vals='{"entry_key":"{{.EntryKey}}"}'
+                      hx-include="#series-status,#book-search,#series-sort,#series-novellas,#series-omnibuses,#series-ignored,#book-page,#series-open-keys"
+                      hx-target="#series-list-container"
+                      hx-swap="innerHTML"
+                      title="Restore this entry to missing/upcoming list">Un-ignore</button>
+            {{else}}
+              <button type="button"
+                      class="btn btn-xs"
+                      hx-post="/ui/library/series/{{$seriesURLKey}}/ignore"
+                      hx-vals='{"entry_key":"{{.EntryKey}}"}'
+                      hx-include="#series-status,#book-search,#series-sort,#series-novellas,#series-omnibuses,#series-ignored,#book-page,#series-open-keys"
+                      hx-target="#series-list-container"
+                      hx-swap="innerHTML"
+                      title="Hide this unowned Audible entry from missing/upcoming lists">Ignore</button>
+            {{end}}
           </div>
         </div>
       {{else}}
@@ -69,9 +190,12 @@
         </div>
       {{end}}
     {{end}}
-    {{if gt .HiddenNovellaCount 0}}
+    {{if or (gt .HiddenNovellaCount 0) (gt .HiddenOmnibusCount 0) (gt .HiddenIgnoredCount 0)}}
       <div class="series-hidden-note">
-        {{.HiddenNovellaCount}} {{if eq .HiddenNovellaCount 1}}novella/prequel hidden{{else}}novellas/prequels hidden{{end}} — enable <strong>Show .5 / 0 novellas &amp; prequels</strong> above to view.
+        {{if gt .HiddenNovellaCount 0}}<span>{{.HiddenNovellaCount}} {{if eq .HiddenNovellaCount 1}}novella/prequel{{else}}novellas/prequels{{end}} hidden</span>{{end}}
+        {{if gt .HiddenOmnibusCount 0}}<span>{{if gt .HiddenNovellaCount 0}} · {{end}}{{.HiddenOmnibusCount}} {{if eq .HiddenOmnibusCount 1}}box set/omnibus{{else}}box sets/omnibuses{{end}} hidden</span>{{end}}
+        {{if gt .HiddenIgnoredCount 0}}<span>{{if or (gt .HiddenNovellaCount 0) (gt .HiddenOmnibusCount 0)}} · {{end}}{{.HiddenIgnoredCount}} ignored hidden</span>{{end}}
+        — use the toolbar toggles above to show.
       </div>
     {{end}}
   {{end}}
